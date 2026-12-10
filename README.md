@@ -16,14 +16,13 @@ BoltBeam audits inference time against a measured roofline. It runs your model i
 kernel, pairs each kernel with the model role it serves, and puts each one beside the fastest that role could run
 on this chip. The chip's limits are measured on the chip, not read off a data sheet.
 
-Past the audit, it works on the rows it finds: **find the expensive work → search the kernel configurations the
-chip allows → rebuild, check and time each candidate independently, on the model's own weight bytes → validate a
-change against the whole model before it is kept.** BubbleBeam proposes only configurations the hardware can run,
-FutureSight orders them by static legality checks, and a provider's compiler can join a bounded search. A kept
-change passes a whole-model A/B with binding checks and promotion gates, and leaves its evidence and a rollback
-record; a kernel that got faster while the model got slower is recorded as exactly that. Scope today: the
-whole-model A/B installs tinygrad Opt-sequence plans; emitter plans are searched and checked but stop before it.
-It is not a general automatic optimizer.
+Past the audit, it works on the rows it finds: **find the expensive work → a kernel generator writes candidates
+through a fixed contract → each is checked bit for bit on the CPU, accepted by the engine's match gate and timed → a
+whole-model A/B keeps it or not.** Kept kernels and patches ship as switch-gated mods in
+[arkey_ie_mods](https://github.com/JulianAbeleda/arkey_ie_mods); a kernel that got faster while the model got slower
+is recorded as exactly that. The search is owner tooling on the `exp` branch; the audit, `session-ab`, `mods` and
+`tune` ship in every release. It is not a general automatic optimizer. How the parts fit:
+[docs/architecture.md](docs/architecture.md).
 
 ![BoltBeam on an M5 MacBook Air: Qwen3-8B on llama.cpp, the run, then where each millisecond of the token goes](docs/media/boltbeam-demo.gif)
 
@@ -44,10 +43,27 @@ Engines, by family (each a root and its forks, data/engine_families.json): llama
 the same way. BoltBeam says where the time goes. Why a kernel is slow is the engine developer's question. On Metal, llama.cpp names no
 kernels in its capture. Qualified there: its whole decode token, its whole prefill at 512 tokens, and its
 session turn at depth 512. The prefill and turn qualify only with the GPU idled 60 s before each arm, because
-the M4's clock steps down under sustained load. Per-role time is the kernel timer's estimate
-([docs/metal-qualification-20261023.md](docs/metal-qualification-20261023.md)).
+the M4's clock steps down under sustained load. Per-role time is the kernel timer's estimate.
 
-## New in 0.3.26: a 128k session on one RTX 5090, 2.92x stock
+## Latest numbers on one RTX 5090
+
+One request at a time, temperature 0, decode tok/s from `boltbeam session-ab` on recorded coding sessions.
+
+| model | engine | context | decode | runs |
+|---|---|---|---|---|
+| Qwen3.8-Flash-Next IQ1_M + MTP head | llama.cpp b12681 + mods, exact | 256k (57 turns, ~80k used) | 247.9 tok/s | 1 pair, 450 W, 2026-11-25 |
+| Qwen3.8-Flash-Next IQ1_M + MTP head | same + `draft-vocab-subset` | 256k (57 turns, ~80k used) | 261.1 tok/s (+5.3%, replies identical) | 1 pair, 450 W, 2026-11-25 |
+| Inkling 2 Mini NVFP4 | stock llama.cpp 8e23278c7, no draft | 262,144 | 105.2 tok/s | 2 runs, 400 W, 2026-11-28 |
+| Inkling 2 Mini NVFP4 | stock + DFlash2 draft head | 262,144 | 205.5 tok/s | 2 runs, 400 W, 2026-11-28 |
+| Inkling 2 Mini NVFP4 | stock + DFlash2 + ngram-mod + `-bs` | 262,144 | 220.8 tok/s | 2 runs, 400 W, 2026-11-28 |
+| Inkling 2 Mini (GGUF) | llama.cpp with our decode kernels, 73 turns to 258k | 262,144 | 319.6 tok/s | 1 run, 400 W, 2026-12-01 |
+
+The drafted Inkling arms change replies against no draft (no quality run yet). The last row is a local build, not yet in
+a release. Against Basalt 0.6.0 in live coding-agent sessions, 3 runs each: functional parity, with Basalt about 30 ms
+sooner to the first token early in a session. Method and raw records:
+[arkey_ie_mods benchmarks](https://github.com/JulianAbeleda/arkey_ie_mods#benchmarks).
+
+## A 128k session on one RTX 5090, 2.92x stock (llama.cpp 1.0.0)
 
 Same engine, same model, same GPU: stock llama.cpp v1.0.0 against llama.cpp v1.0.0 set up by BoltBeam. Qwen3.8-Flash-Next
 IQ1_M with its MTP draft head, a 59-turn coding session growing to 129k tokens, one user, batch 1, temperature 0.
@@ -66,11 +82,13 @@ Both setups draft 3 tokens a step with the same head and accept about the same. 
 What does it:
 
 - **Engine mods.** `boltbeam mods apply` applies the opt-in llama.cpp mods of
-  [arkey_ie_mods](https://github.com/JulianAbeleda/arkey_ie_mods) (MIT, public) to your llama.cpp, a tree without
-  `.git` (a release archive) included. It builds the series, checks each mod is on, and refuses a build whose
-  generated kernels did not load. 13 mods for v1.0.0, each off unless its switch is set. 12 compute the same bits as
-  stock; 1 changes only the draft's proposals. One is the first generated kernel package: two BF16 GEMV kernels
-  written by arkey's scheduler, -0.56 ms a step, identical output.
+  [arkey_ie_mods](https://github.com/JulianAbeleda/arkey_ie_mods) (MIT, public) to your llama.cpp checkout (a tree
+  without `.git` needs `--base`). It builds the series, checks each mod is on, and refuses a build whose generated
+  kernels did not load. This run used 13 mods for v1.0.0, each off unless its switch is set: 12 compute the same bits
+  as stock; 1 changes only the draft's proposals.
+  One is the first generated kernel package: two BF16 GEMV kernels written by arkey's scheduler, -0.56 ms a step,
+  identical output. 1.0.0 was retired on 2026-11-24; the live versions are listed in
+  [arkey_ie_mods#versions](https://github.com/JulianAbeleda/arkey_ie_mods#versions).
 - **`tune` and `offload` derive the settings**: the prefill chunk (`-ub 1024`), the expert placement and cache size, and
   `-lm none` when the model files are larger than RAM and the host experts fit in it. `-lm none` reads the host experts
   into RAM at load; output identical. It fixed the cold first turn: 2.5 s of prefill against 5.3-6.8 s for stock.
@@ -258,6 +276,7 @@ re-evaluation on recurrent models without rollback checkpoints.
 | add an engine | [docs/guide-add-an-engine.md](docs/guide-add-an-engine.md) |
 | engine mods: where they live (arkey_ie_mods), applying them to your build | [docs/engine-mods.md](docs/engine-mods.md) |
 | use the screen and its JSON mode for agents | [tui/README.md](tui/README.md) |
+| how the parts fit, end to end | [docs/architecture.md](docs/architecture.md) |
 | the command line end to end | [docs/CLI.md](docs/CLI.md) |
 | how the timer and its limits were measured | [docs/kernel-timer.md](docs/kernel-timer.md) |
 | everything else | [docs/README.md](docs/README.md) |
