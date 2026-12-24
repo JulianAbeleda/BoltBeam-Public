@@ -70,18 +70,36 @@ def read_trace(path:str | pathlib.Path) -> dict[str, Any]:
   return {"n_expert": n_expert, "top_k": k, "n_layer": n_layer, "tokens": tokens}
 
 
-def profile(path:str | pathlib.Path, model:dict[str, Any], *, corpus:str, tokens:int | None = None, n_expert:int | None = None) -> dict[str, Any]:
-  """The trace as a profile: each layer's first `tokens` tokens (the whole trace without it). n_expert: the trace states its own."""
+NUMBERINGS = {  # data/routing_adapters.json llama.cpp.loops[arch].numbering (its source there): slot s -> (block, visit; None: not looped)
+  "blocks_then_passes": lambda lp, s, n=0: (s, 0 if lp["start"] <= s < lp["end"] else None) if s < (n := lp["blocks"]) else
+                        (lp["start"] + (s - n) % (lp["end"] - lp["start"]), 1 + (s - n) // (lp["end"] - lp["start"]))}
+
+
+def visits(loop:dict[str, Any], n_layer:int) -> Any:
+  """A trace layer (a cache slot) -> (block, visit) by the numbering the header's architecture's row names. Refused for a
+  numbering this adapter does not have or a trace whose slots are not the loop's, blocks + (count - 1) x (end - start)."""
+  from boltbeam.core.refused import Refused
+  if (how := NUMBERINGS.get(loop.get("numbering"))) is None:
+    raise Refused(f"the llama.cpp adapter has no slot numbering {loop.get('numbering')!r} (it has: {', '.join(NUMBERINGS)})")
+  if n_layer != (want := loop["blocks"] + (loop["end"] - loop["start"]) * (loop["count"] - 1)):
+    raise Refused(f"the trace has {n_layer} layer slots and the header's loop (blocks {loop['start']}-{loop['end'] - 1} of {loop['blocks']}, {loop['count']} passes) makes {want}: a trace of another model or loop")
+  return lambda s: how(loop, s)
+
+
+def profile(path:str | pathlib.Path, model:dict[str, Any], *, corpus:str, tokens:int | None = None, n_expert:int | None = None,
+            loop:dict[str, int] | None = None) -> dict[str, Any]:
+  """The trace as a profile: each layer's first `tokens` tokens (the whole trace without it), in the text's order (a
+  lookup is a batch of consecutive tokens). n_expert: the trace states its own. loop: the header's (workflow/routing), a record a visit."""
   from boltbeam.roofline import routing_profile as rp
   t = read_trace(path)
   sel = {il: rows[:tokens] if tokens else rows for il, rows in t["tokens"].items()}
-  return rp.record(rp.layers_from(sel), model=model, n_expert=t["n_expert"],
+  return rp.record(rp.layers_from(sel, visits(loop, t["n_layer"]) if loop else None, ordered=True), model=model, n_expert=t["n_expert"],
                    source={"engine": "llama.cpp", "how": "LLAMA_MOE_CACHE_TRACE (src/llama-moe-cache.cpp), the real-text prefill driver at -ub 32",
-                           "phase": "prefill", "corpus": corpus, "file": str(path)})
+                           "phase": "prefill", "corpus": corpus, "file": str(path), **({"loop": loop} if loop else {})})
 
 
 def capture(model:str, out:pathlib.Path, *, tokens:int, ident:dict[str, Any], corpus:pathlib.Path, build:str | None = None,
-            port:int = 0) -> dict[str, Any]:
+            port:int = 0, loop:dict[str, int] | None = None) -> dict[str, Any]:
   """Run the real-text prefill driver once with the trace on and read it. build: any program of the build, taken as its llama-server (default: as screen finds it)."""
   from boltbeam.collectors import engine_common as ec, llama_server_decode as lsd
   server = lsd.server(build)  # the build tune uses: the one resolver
@@ -98,4 +116,4 @@ def capture(model:str, out:pathlib.Path, *, tokens:int, ident:dict[str, Any], co
           "--ctx-size", str(tokens + lsd.HEADROOM), "--contexts", str(tokens), "--reps", "0", "--flags", json.dumps(flags),
           "--log", str(out / "server.log"), "--prefill", "--corpus", str(corpus)]
   ec.run_driver(argv, env={"LLAMA_MOE_CACHE_TRACE": str(trace)}, log=out / "driver.log")
-  return profile(trace, ident, corpus=corpus.name, tokens=tokens)
+  return profile(trace, ident, corpus=corpus.name, tokens=tokens, loop=loop)

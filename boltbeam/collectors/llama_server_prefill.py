@@ -15,6 +15,7 @@ The capture (nsys) runs the same driver, so the kernels attributed are the ones 
 """
 from __future__ import annotations
 
+import collections
 import json
 import os
 import pathlib
@@ -24,6 +25,7 @@ from typing import Any
 
 from boltbeam.collectors import gpu_telemetry, llama_server_decode as lsd
 from boltbeam.collectors import prefill as pf
+from boltbeam.core.refused import owner_import   # owner tooling (exp only), refused by name where absent
 
 ENV = "BOLTBEAM_PREFILL_PROMPT"
 CORPUS = pathlib.Path(__file__).resolve().parents[1] / "data" / "gate_corpus.json"
@@ -203,3 +205,93 @@ def request_budget(raw:pathlib.Path, driver:dict[str, Any], index:int, server:st
   if got:
     (raw / "time_budget.json").write_text(json.dumps(got, indent=1))
   return got
+
+
+def chunk_limits(argv):
+  """Command upper bound. Individual chunks can be shorter at checkpoint or context boundaries."""
+  from boltbeam.collectors.replay import DEFAULTS, FLAGS, flag_value
+  b,ub=(int(flag_value(argv,FLAGS[k]) or DEFAULTS[k]) for k in ("n_batch","n_ubatch"))
+  draft=int(flag_value(argv,("--spec-draft-n-ubatch",)) or 0)
+  if b<=0 or min(ub,draft)<0: raise ValueError("invalid prompt batch limit")
+  return dict(batch=b,requested=ub,effective=min(b,ub or b),clamped=ub>b,draft_override=draft or None)
+
+def session_chunks(arm:dict[str, Any], row:dict[str, Any], kv:dict[str, Any], arch:str, model:str) -> dict[str, Any]:
+  from boltbeam.core.refused import Refused
+  from boltbeam.collectors.replay import DEFAULTS, FLAGS, flag_value
+  argv = [str(a) for a in arm.get("command") or []]
+  if not argv:
+    raise Refused(f"arm {arm.get('name')}: the session record states no server command")
+  used = flag_value(argv, ("-m", "--model"))
+  if not used or pathlib.Path(used).resolve() != pathlib.Path(model).resolve():
+    raise Refused(f"arm {arm.get('name')} served {used}, not {model}: its window mix is another model's")
+  limits=chunk_limits(argv)
+  b,ub=limits["batch"],limits["effective"]
+  ck = [k for k in row["checkpoint_keys"]["keys"] if f"{arch}.{k}" in kv]
+  per, mix = [], collections.Counter()
+  for t in arm.get("turns") or []:
+    if "prompt_n" not in t:
+      raise Refused(f"arm {arm.get('name')} turn {t.get('i')}: no prompt_n")
+    c = server_chunks(int(t["prompt_n"]), b, ub, bool(ck))
+    mix.update(c)
+    per.append({"turn": t.get("i"), "prompt_n": t["prompt_n"], "chunks": c})
+  return {"label": "derived", "formula": "server_chunks(prompt_n, -b, -ub, checkpoint) per turn (collectors/llama_server_prefill)", "n_batch": b, "n_ubatch": ub,
+          "checkpoint": {"on": bool(ck), "keys": ck, "source": row["checkpoint_keys"]["source"]}, "chat_head_cut": "not applied (the record states no head tokens; turn 1's first chunk only)",
+          "chunks": {str(k): v for k, v in sorted(mix.items())}, "per_turn": per}
+
+
+def pool_geometry(chunks, full, ctx, kvpad, base, step, ratio, top):
+  """Single contiguous cold sequence. Include the sentinel even at exact multiples."""
+  from boltbeam.core.refused import Refused
+  if not (0<ratio<=top and top%ratio==0 and top//ratio<=step):
+    raise Refused("prompt pool cannot preserve indexer.top_k / compress ratio")
+  if not (64<=step<=base<=65536 and 256<=kvpad<=1<<24 and all(not n&(n-1) for n in (base,step,kvpad))):
+    raise Refused("unsupported prompt pool or KV padding")
+  if not chunks or min(chunks)<=0 or max(chunks)>full or sum(chunks)>ctx:
+    raise Refused("cold chunks exceed slot or microbatch bounds")
+  total=[0,0,0]
+  shapes=[set(),set(),set()]
+  end=changed=0
+  for n in chunks:
+    end+=n
+    pools=end//ratio
+    kv=min(ctx,((end+kvpad-1)//kvpad)*kvpad)
+    before=(pools//base+1)*base
+    direct=(pools//step+1)*step if n>16 else before
+    aligned=min(before,(max(pools,kv//ratio)//step+1)*step) if n==full and n>16 and kv>=ratio else before
+    changed+=aligned<before
+    for i,v in enumerate((before,direct,aligned)):
+      total[i]+=n*v
+      if n==full and n>16: shapes[i].add((kv,v))
+  return dict(rows=end,selected_pools=top//ratio,aligned_reduced_chunks=changed,
+      routes={name:dict(cells_per_layer=c,full_chunk_pairs=sorted(s),reduction=1-c/total[0])
+              for name,c,s in zip(("base","direct","aligned"),total,shapes)})
+
+
+def prompt_pool(session, name, step):
+  from boltbeam.core.refused import Refused
+  from boltbeam.collectors.replay import flag_value
+  header = owner_import("boltbeam.adapters.graph_facts_llama_cpp", "header")
+  rows = owner_import("boltbeam.search.region_space", "rows")
+  configs=[v["env"] for v in session["inputs"]["arms"] if v["name"]==name]
+  if len(configs)!=1: raise Refused("need one recorded arm configuration for "+name)
+  env={**session["inputs"].get("server_env",{}),**configs[0]}
+  if int(env.get("LLAMA_KV_PAD_POW2",0)) or env.get("LLAMA_KPOOL_PAD_PROMPT"):
+    raise Refused("need fixed KV padding and an unmodified pool baseline")
+  out=[]
+  for arm in session["arms"]:
+    if arm["name"]!=name or not arm["valid"]: continue
+    cmd=arm["command"]
+    model=flag_value(cmd,("-m","--model"))
+    if not model or flag_value(cmd,("-np","--parallel"))!="1": raise Refused("need model and one explicit slot")
+    ctx=int(flag_value(cmd,("-c","--ctx-size")) or 0)
+    if not arm["turns"] or arm["turns"][0].get("cache_n")!=0: raise Refused("first turn needs a recorded empty cache")
+    h=header(model)
+    kv,arch=h["kv"],h["architecture"]
+    split=session_chunks(arm,rows("llama.cpp"),kv,arch,model)
+    ratios=set(kv[arch+".attention.compress_ratios"])-{0}
+    if len(ratios)!=1: raise Refused("expected one nonzero attention.compress_ratios value")
+    args=dict(full=split["n_ubatch"],ctx=ctx,kvpad=int(env["LLAMA_KV_PAD"]),base=int(env["LLAMA_KPOOL_PAD"]),
+              step=int(step),ratio=ratios.pop(),top=kv[arch+".attention.indexer.top_k"])
+    out.append(dict(pair=arm["pair"],model=model,settings=args,**pool_geometry(split["per_turn"][0]["chunks"],**args)))
+  if not out: raise Refused("no valid runs for "+name)
+  return dict(arm=name,scope="Derived cold first turn, contiguous cells without chat-head cut. Aligned policy only applies to full chunks. Logical score cells only. No timing or graph capture claim.",orders=out)

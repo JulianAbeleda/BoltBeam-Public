@@ -50,7 +50,8 @@ var (
 // has no such section.
 func (m Model) sectionBindings() []key.Binding {
 	out := []key.Binding{}
-	for _, k := range []key.Binding{keyTable, keyAllCols, keyBudget, keyMeasured, keyMachine, keyGlossary, keyFull} {
+	for _, control := range m.f.Open.controls() {
+		k := control.key
 		title := sectionTitle(m.f.Plain, k)
 		if k.Help().Key == keyAllCols.Help().Key && title != "" {
 			title = vocab.Label("all_columns")
@@ -145,4 +146,17 @@ func (m Model) helpPage(height int) string {
 		stMuted.Render("The wheel scrolls a list as ↑ and ↓ do. ? or esc closes this page.")
 	page := box("Keys on "+steps[m.cursor].title, body, m.width, false)
 	return page + strings.Repeat("\n", max(height-lipgloss.Height(page), 0))
+}
+
+// controls keeps key handling and the help menu in the same order.
+type sectionControl struct {
+	key  key.Binding
+	open *bool
+}
+
+func (s *Sections) controls() []sectionControl {
+	return []sectionControl{
+		{keyTable, &s.Table}, {keyAllCols, &s.All}, {keyBudget, &s.Budget},
+		{keyMeasured, &s.Measured}, {keyMachine, &s.Machine}, {keyGlossary, &s.Words}, {keyFull, &s.Full},
+	}
 }

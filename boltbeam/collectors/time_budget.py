@@ -3,7 +3,7 @@
     wall = kernels (their union) + exposed copy + idle + host time outside the GPU window
 
 The window runs from the first GPU operation to the last (kernel, copy or memset) inside the span asked for. Kernels are
-the union of every kernel's span, split into families by a data table (data/kernel_families.json, rows keyed by the
+the union of every kernel's span, split into families by a data table (data/kernel_registry.json, rows keyed by the
 engine and the GPU vendor). Exposed copy is copy time with no kernel running; idle is window time with neither a kernel
 nor a copy in flight. Each idle gap above a threshold is attributed: its neighbouring kernels and, per instant, the GPU
 API call in flight on the host (data/gap_causes.json; no call in flight is CPU work). Host time outside the window is
@@ -67,6 +67,29 @@ class Timeline:
   copy_correlations: list[int] = field(default_factory=list)
   call_threads: list[int] = field(default_factory=list)
   call_correlations: list[int] = field(default_factory=list)
+  idents: list[tuple[str, tuple[int, int, int]]] = field(default_factory=list)  # each kernel's demangled name and block, aligned with kernels, when the reader has them
+  # when the reader has them: each kernel's and copy's CUDA graph (None: launched eagerly), each call's stream (the stream
+  # of the eager work it put on one: a launch, a copy, a stream sync, an event record; None for a graph launch or a call
+  # with no stream), and each kernel's resources (registers a thread, static and dynamic shared bytes a block)
+  kernel_graphs: list[Any] = field(default_factory=list)
+  copy_graphs: list[Any] = field(default_factory=list)
+  call_streams: list[Any] = field(default_factory=list)
+  resources: list[tuple[Any, Any, Any]] = field(default_factory=list)
+  clusters: list[tuple[int, int, int] | None] = field(default_factory=list)  # CUPTI observed dimensions; absent on older exports
+  kernel_launch_attributes: list[tuple[int | None, ...]] = field(default_factory=list)  # CUPTI_LAUNCH_ATTRIBUTES, aligned with kernels
+  kernel_graph_nodes: list[Any] = field(default_factory=list)  # each graphed kernel's CUDA graph node id (CUPTI graphNodeId: capture order), aligned with kernels
+  kernel_pids: list[int] = field(default_factory=list)
+  relinked: int = 0  # graph launches whose kernels CUPTI left without a correlation, joined by relink_graph_launches
+
+
+CUPTI_LAUNCH_ATTRIBUTES = {
+    "cacheConfig": "cache_config_raw",
+    "sharedMemoryLimitConfig": "shared_limit_config_raw",
+    "sharedMemoryRequestedPercentage": "requested_shared_percentage",
+    "sharedMemoryExecuted": "executed_shared_bytes",
+    "staticSharedMemory": "static_shared_bytes",
+    "dynamicSharedMemory": "dynamic_shared_bytes",
+}
 
 
 _COPY_KINDS = {1: "HtoD", 2: "DtoH", 8: "DtoD", 10: "PtoP"}
@@ -86,16 +109,38 @@ def timeline_from_nsys(db:str | pathlib.Path) -> Timeline:
     mk = lambda m: str(mem.get(m, m)).lower().replace("cuda_memopr_memory_kind_", "")  # noqa: E731
     columns = lambda t: {r[1] for r in con.execute(f"pragma table_info({t})")}  # noqa: E731
     opt = lambda t, c: c if c in columns(t) else "null"  # noqa: E731  (an older export, or a hand-made one, lacks the column)
-    grid = ", gridX, gridY, gridZ" if has("CUPTI_ACTIVITY_KIND_KERNEL") and "gridX" in columns("CUPTI_ACTIVITY_KIND_KERNEL") else ""
-    rows = list(con.execute(f"select start, end, shortName, streamId, {opt('CUPTI_ACTIVITY_KIND_KERNEL', 'correlationId')}{grid} from CUPTI_ACTIVITY_KIND_KERNEL")) if has("CUPTI_ACTIVITY_KIND_KERNEL") else []
+    kc = columns("CUPTI_ACTIVITY_KIND_KERNEL") if has("CUPTI_ACTIVITY_KIND_KERNEL") else set()
+    grid = ", gridX, gridY, gridZ" if "gridX" in kc else ""
+    ident = ", demangledName, blockX, blockY, blockZ" if {"demangledName", "blockX"} <= kc else ""  # the template and the block: the kernel key's (workflow/kernel_keys)
+    rows = list(con.execute(f"select start, end, shortName, streamId, {opt('CUPTI_ACTIVITY_KIND_KERNEL', 'correlationId')}{grid}{ident} from CUPTI_ACTIVITY_KIND_KERNEL order by rowid")) if kc else []
+    cluster = ", clusterX, clusterY, clusterZ" if {"clusterX", "clusterY", "clusterZ"} <= kc else ""
+    extra = list(con.execute(f"select {opt('CUPTI_ACTIVITY_KIND_KERNEL', 'graphId')}, {opt('CUPTI_ACTIVITY_KIND_KERNEL', 'registersPerThread')}, "
+                             f"{opt('CUPTI_ACTIVITY_KIND_KERNEL', 'staticSharedMemory')}, {opt('CUPTI_ACTIVITY_KIND_KERNEL', 'dynamicSharedMemory')}{cluster} "
+                             "from CUPTI_ACTIVITY_KIND_KERNEL order by rowid")) if kc else []  # the same rows in the same order
+    attrs = []
+    if kc.intersection(CUPTI_LAUNCH_ATTRIBUTES):
+      cols = ", ".join(c if c in kc else "null" for c in CUPTI_LAUNCH_ATTRIBUTES)
+      attrs = list(con.execute(f"select {cols} from CUPTI_ACTIVITY_KIND_KERNEL order by rowid"))
+    nodes = [r[0] for r in con.execute("select graphNodeId from CUPTI_ACTIVITY_KIND_KERNEL order by rowid")] if "graphNodeId" in kc else []
+    pids = [(r[0] >> 24) & 0xffffff for r in con.execute("select globalPid from CUPTI_ACTIVITY_KIND_KERNEL order by rowid")] if "globalPid" in kc else []
     kernels = [(a, e, str(strings.get(n, n)), st) for a, e, n, st, *_ in rows]
-    cps = [(a, e, b, _SHORT.get(oper.get(k), oper.get(k, str(k))), mk(src), st, c, mk(dst)) for a, e, b, k, src, st, c, dst in
+    g0 = 5 + (3 if grid else 0)
+    kinds: dict[tuple, tuple[str, tuple[int, int, int]]] = {}  # one shared (demangled, block) a kind of launch, not one a launch
+    cps = [(a, e, b, _SHORT.get(oper.get(k), oper.get(k, str(k))), mk(src), st, c, mk(dst), g, pid) for a, e, b, k, src, st, c, dst, g, pid in
            con.execute(f"select start, end, bytes, copyKind, srcKind, streamId, {opt('CUPTI_ACTIVITY_KIND_MEMCPY', 'correlationId')}, "
-                       f"{opt('CUPTI_ACTIVITY_KIND_MEMCPY', 'dstKind')} from CUPTI_ACTIVITY_KIND_MEMCPY")] if has("CUPTI_ACTIVITY_KIND_MEMCPY") else []
-    cps += [(a, e, b, "memset", "device", st, c, "device") for a, e, b, st, c in
-            con.execute(f"select start, end, bytes, streamId, {opt('CUPTI_ACTIVITY_KIND_MEMSET', 'correlationId')} from CUPTI_ACTIVITY_KIND_MEMSET")] if has("CUPTI_ACTIVITY_KIND_MEMSET") else []
-    copies = [{"start_ns": a, "end_ns": e, "bytes": b, "kind": k, "memory": m, "stream": st, **({"dst_memory": d} if d != "none" else {})}
-              for a, e, b, k, m, st, _, d in cps]
+                       f"{opt('CUPTI_ACTIVITY_KIND_MEMCPY', 'dstKind')}, {opt('CUPTI_ACTIVITY_KIND_MEMCPY', 'graphNodeId')}, {opt('CUPTI_ACTIVITY_KIND_MEMCPY', 'globalPid')} from CUPTI_ACTIVITY_KIND_MEMCPY")] if has("CUPTI_ACTIVITY_KIND_MEMCPY") else []
+    cps += [(a, e, b, "memset", "device", st, c, "device", g, None) for a, e, b, st, c, g in
+            con.execute(f"select start, end, bytes, streamId, {opt('CUPTI_ACTIVITY_KIND_MEMSET', 'correlationId')}, {opt('CUPTI_ACTIVITY_KIND_MEMSET', 'graphNodeId')} "
+                        "from CUPTI_ACTIVITY_KIND_MEMSET")] if has("CUPTI_ACTIVITY_KIND_MEMSET") else []
+    # a call's stream: the eager work it put on a stream (a graph's kernels and copies run on the graph's own streams)
+    graphed = {c for (_, _, _, _, c, *_), (g, *_) in zip(rows, extra) if g is not None}   # a graph launch's call: its copies may carry no node id
+    on = {c: st for (_, _, _, st, c, *_), (g, *_) in zip(rows, extra) if g is None and c is not None}
+    on.update({x[6]: x[5] for x in cps if x[8] is None and x[6] is not None and x[6] not in graphed})
+    for t, col in (("CUPTI_ACTIVITY_KIND_SYNCHRONIZATION", "streamId"), ("CUPTI_ACTIVITY_KIND_CUDA_EVENT", "streamId")):
+      if has(t) and {"correlationId", col} <= columns(t):
+        on.update({c: st for c, st in con.execute(f"select correlationId, {col} from {t}") if st is not None and 0 <= st < 0xFFFFFFFF})
+    copies = [{"start_ns": a, "end_ns": e, "bytes": b, "kind": k, "memory": m, "stream": st, **({"dst_memory": d} if d != "none" else {}), **({"pid": (pid >> 24) & 0xffffff} if pid is not None else {})}
+              for a, e, b, k, m, st, _, d, _, pid in cps]
     calls = sorted([(a, e, re.sub(r"_v\d+$", "", str(strings.get(n, n))), t, c) for a, e, n, t, c in
                    con.execute(f"select start, end, nameId, {opt('CUPTI_ACTIVITY_KIND_RUNTIME', 'globalTid')}, {opt('CUPTI_ACTIVITY_KIND_RUNTIME', 'correlationId')} from CUPTI_ACTIVITY_KIND_RUNTIME")], key=lambda c: c[:3]) if has("CUPTI_ACTIVITY_KIND_RUNTIME") else []
     origin = None
@@ -104,14 +149,56 @@ def timeline_from_nsys(db:str | pathlib.Path) -> Timeline:
       row = con.execute("select * from TARGET_INFO_SESSION_START_TIME").fetchone()
       if row and "systemClockNs" in cols:
         origin = int(row[cols.index("systemClockNs")])  # the session's start on the host's CLOCK_MONOTONIC
-  return Timeline(kernels, copies, [c[:3] for c in calls], origin, str(db), [tuple(r[5:]) for r in rows] if grid else [],
-                  [r[4] for r in rows], [c[6] for c in cps], [c[3] for c in calls], [c[4] for c in calls])
+  return relink_graph_launches(Timeline(kernels, copies, [c[:3] for c in calls], origin, str(db), [tuple(r[5:8]) for r in rows] if grid else [],
+                  [r[4] for r in rows], [c[6] for c in cps], [c[3] for c in calls], [c[4] for c in calls],
+                  [kinds.setdefault(r[g0:g0 + 4], (str(strings.get(r[g0], r[g0])), tuple(r[g0 + 1:g0 + 4]))) for r in rows] if ident else [],
+                  [x[0] for x in extra] if "graphId" in kc else [], [c[8] for c in cps],
+                  [on.get(c[4]) for c in calls] if "correlationId" in kc and has("CUPTI_ACTIVITY_KIND_RUNTIME") and "correlationId" in columns("CUPTI_ACTIVITY_KIND_RUNTIME") else [],
+                  [tuple(x[1:4]) for x in extra],
+                  [tuple(x[4:7]) if any(v is not None for v in x[4:7]) else None for x in extra] if cluster else [], attrs, nodes, pids))
+
+
+def relink_graph_launches(tl:Timeline) -> Timeline:
+  """Graph kernels CUPTI left with correlation 0 (12-23 idle-1223/tp1: 391 of 529 replays) get their launching
+  cudaGraphLaunch back. Each graph's kernels in start order split into replays where a node id repeats; the replays in
+  start order pair one to one with the graph launch calls in call order (on idle-1223/tr4 this pairing gives every one of
+  529 recorded correlations). Joined only when the counts are equal and every replay that kept a correlation agrees with
+  its pair; otherwise nothing changes (those kernels' submit stream stays unresolved)."""
+  if not (tl.kernel_graphs and tl.kernel_graph_nodes and tl.call_correlations) or all(c for g, c in zip(tl.kernel_graphs, tl.kernel_correlations) if g is not None):
+    return tl
+  runs, seen = [], {}
+  for i in sorted((i for i, g in enumerate(tl.kernel_graphs) if g is not None), key=lambda i: tl.kernels[i][0]):
+    g, n = tl.kernel_graphs[i], tl.kernel_graph_nodes[i]
+    if g not in seen or n in seen[g][1]:
+      seen[g] = (len(runs), set())
+      runs.append([])
+    seen[g][1].add(n)
+    runs[seen[g][0]].append(i)
+  launches = [tl.call_correlations[j] for j, c in enumerate(tl.calls) if c[2].startswith("cudaGraphLaunch")]
+  if len(launches) != len(runs) or any({tl.kernel_correlations[i] for i in r} - {0, None} - {c} for r, c in zip(runs, launches)):
+    return tl
+  tl.relinked = sum(1 for r in runs if not {tl.kernel_correlations[i] for i in r} - {0, None})
+  for r, c in zip(runs, launches):
+    for i in r: tl.kernel_correlations[i] = c
+  return tl
 
 
 # --- the data tables ----------------------------------------------------------------------------------------------
 
 def _table(name:str) -> dict[str, Any]:
-  return json.loads((DATA / name).read_text())
+  """A data table, its owner half merged in where present (core/refused.owner_rows)."""
+  from boltbeam.core.refused import owner_rows
+  return owner_rows(DATA / name)
+
+
+def step_axes_row(engine:str | list[str] | None) -> dict[str, Any]:
+  """Read step axes along the registry's engine chain, with the first key winning each part."""
+  rows = _table("step_axes.json")["engines"]
+  out = {}
+  for key, _ in registry_engines(_table("kernel_registry.json"), engine):
+    out = {**(rows.get(key) or {}), **out}
+  return out
+
 
 
 class Rule(NamedTuple):
@@ -123,30 +210,36 @@ class Rule(NamedTuple):
   after: re.Pattern | None = None
 
 
+def timing_rows(engine:dict):
+  """Reuse the class matcher for a type and stage when its entire pattern belongs to one timing family."""
+  patterns = {}
+  for row in engine.get("class_rows", []):
+    if not row.get("hand_type"): continue
+    key = ".".join(filter(None, (row["hand_type"], row.get("stage"))))
+    if key in patterns: raise ValueError(f"kernel_registry.json: ambiguous class reference {key}")
+    patterns[key] = row["pattern"]
+  for r in engine.get("rows") or []:
+    refs = r.get("class_refs", [])
+    if bad := set(refs) - patterns.keys(): raise ValueError(f"kernel_registry.json: unresolved class references {sorted(bad)}")
+    if refs:
+      parts = [r["pattern"]] if r.get("pattern") else []
+      r = {**r, "pattern": "|".join(parts + [patterns[k] for k in refs])}
+    yield r
+
+
 def families_for(engine:str | list[str] | None, vendor:str | None, table:dict[str, Any] | None = None, decode:bool = False) -> list[Rule]:
   """The family rows for a trace of this engine on this vendor's GPU, in the order they are tried: the engine's (or each
   key's, given a list: a fork, then its root), the engines it lists in `also`, the vendor's, then `any`. Fails closed on
   a row naming a family the table does not list."""
-  t = table or _table("kernel_families.json")
-  rows: list[dict[str, Any]] = []
-  seen: set[str] = set()
-
-  def add(key:str | None) -> None:
-    e = (t.get("engines") or {}).get(key or "")
-    if not e or key in seen:
-      return
-    seen.add(key)
-    rows.extend([*((e.get("decode_rows") or []) if decode else []), *(e.get("rows") or [])])
-    for other in e.get("also") or []:
-      add(other)
-
-  for key in engine_keys(engine):
-    add(key)
+  t = table or _table("kernel_registry.json")
+  rows = []
+  for _, e in registry_engines(t, engine, depth_first=True):
+    rows.extend([*((e.get("decode_rows") or []) if decode else []), *timing_rows(e)])
   rows += ((t.get("vendors") or {}).get(vendor or "") or {}).get("rows") or []
   rows += t.get("any") or []
   bad = [r for r in rows if r["family"] not in t["families"]]
   if bad:
-    raise ValueError(f"kernel_families.json: a row names a family the table does not list: {bad[0]}")
+    raise ValueError(f"kernel_registry.json: a row names a family the table does not list: {bad[0]}")
   return [Rule(re.compile(r["pattern"]), r["family"], re.compile(r["after"]) if r.get("after") else None) for r in rows]
 
 
@@ -156,13 +249,13 @@ def engine_keys(engine:str | list[str] | None) -> list[str]:
 
 def unknown_engines(engine:str | list[str] | None, table:dict[str, Any] | None = None) -> list[str]:
   """The engine keys the family table has no rows for: their kernels fall to the vendor rows or `other`."""
-  t = table or _table("kernel_families.json")
+  t = table or _table("kernel_registry.json")
   return [k for k in engine_keys(engine) if k not in (t.get("engines") or {})]
 
 
 def engine_names(table:dict[str, Any] | None = None) -> list[str]:
   """The engine keys the family table has rows for (directly or through `also`)."""
-  return sorted((table or _table("kernel_families.json")).get("engines") or {})
+  return sorted((table or _table("kernel_registry.json")).get("engines") or {})
 
 
 def family_of(name:str, rules:list[Rule]) -> str:
@@ -250,7 +343,9 @@ def clip(tl:Timeline, span:tuple[int, int] | None) -> Timeline:
   copies = [{**x, "start_ns": c(x["start_ns"], x["end_ns"])[0], "end_ns": c(x["start_ns"], x["end_ns"])[1]} for x in (tl.copies[i] for i in xi)]
   calls = [(*c(s, e), n) for s, e, n in (tl.calls[i] for i in ci)]
   return Timeline(kernels, copies, calls, tl.monotonic_origin_ns, tl.source, pick(tl.grids, ki), pick(tl.kernel_correlations, ki),
-                  pick(tl.copy_correlations, xi), pick(tl.call_threads, ci), pick(tl.call_correlations, ci))
+                  pick(tl.copy_correlations, xi), pick(tl.call_threads, ci), pick(tl.call_correlations, ci), pick(tl.idents, ki),
+                  pick(tl.kernel_graphs, ki), pick(tl.copy_graphs, xi), pick(tl.call_streams, ci), pick(tl.resources, ki), pick(tl.clusters, ki), pick(tl.kernel_launch_attributes, ki),
+                  pick(tl.kernel_graph_nodes, ki), pick(tl.kernel_pids, ki))
 
 
 def span_from_monotonic(tl:Timeline, start_ns:int, end_ns:int) -> tuple[int, int] | None:
@@ -284,7 +379,7 @@ def turn_windows(tl:Timeline, turns:list[dict[str, Any]]) -> list[dict[str, tupl
 # --- the parts ----------------------------------------------------------------------------------------------------
 
 def kernel_families(kernels:list[tuple[int, int, str, Any]], rules:list[Rule],
-                    fams:list[str] | None = None) -> tuple[dict[str, int], dict[str, int]]:
+                    fams:list[str] | None = None, *, intervals=None) -> tuple[dict[str, int], dict[str, int]]:
   """The kernels' union split into families: each instant goes to the family of the kernel that started last among
   those running (exact on one stream; on several streams the overlap goes to the newer kernel). Also each `other`
   kernel name's busy ns, so the names no row took are listed. fams: each launch's family when the caller labelled
@@ -308,6 +403,7 @@ def kernel_families(kernels:list[tuple[int, int, str, Any]], rules:list[Rule],
     if heap:
       f = heap[0][2]
       out[f] = out.get(f, 0) + (b - a)
+      if intervals is not None: intervals.append((a,b,f))
   return out, other
 
 
@@ -332,7 +428,7 @@ def idle_gaps(au:list[list[int]]) -> list[tuple[int, int]]:
 
 
 def attribute_gaps(gaps:list[tuple[int, int]], calls:list[tuple[int, int, str]], kernels:list[tuple[int, int, str, Any]],
-                   cause_rows:list[tuple[re.Pattern, str]], cpu:str) -> list[dict[str, Any]]:
+                   cause_rows:list[tuple[re.Pattern, str]], cpu:str, *, idle_spans=None) -> list[dict[str, Any]]:
   """Each gap: its neighbouring kernels (the last to end before it, the first to start after it), the ns of each
   cause (per instant, the first cause row whose call is in flight; none in flight is cpu) and of each call name."""
   rank = {c: i for i, c in enumerate(dict.fromkeys(c for _, c in cause_rows))}
@@ -358,6 +454,7 @@ def attribute_gaps(gaps:list[tuple[int, int]], calls:list[tuple[int, int, str]],
       live = [cause(n) for s, e, n in cs if s <= x and e >= y]
       c = min(live, key=lambda k: rank.get(k, len(rank))) if live else cpu
       split[c] = split.get(c, 0) + (y - x)
+      if idle_spans is not None: idle_spans.append((x,y,(c,None)))
     names: dict[str, int] = {}
     for s, e, n in cs:
       names[n] = names.get(n, 0) + (e - s)
@@ -367,11 +464,161 @@ def attribute_gaps(gaps:list[tuple[int, int]], calls:list[tuple[int, int, str]],
   return out
 
 
+def pass_roles(ks:list[tuple], main:list[bool], heads:set[int], ups:list[int], begins:list[bool] | None = None,
+               apart:list[bool] | None = None) -> tuple[list[str], list[int]]:
+  """Each launch's pass (a host round trip: the launches between two idle gaps in which an input copy starts; ups: their
+  start ns; a copy that starts while a kernel runs, or an upload inside a forward, does not or does cut one) and its role,
+  from the trace alone: "verify" when it holds a launch of a model forward (main, kernel_ledger.cut), else "draft" when it
+  holds an output layer (heads) or starts at a draft pass's first launch (begins, draft_begins), else "catch-up" (a
+  draft-head pass that picks no token). apart (backend_split): launches on another backend than the target's; a pass
+  never spans two backends, and a pass on another backend is never a verify, whatever the cut says (a draft head with
+  its own output layer cuts like a forward)."""
+  num = pass_numbers(ks, ups, begins, apart)
+  off = lambda j: bool(apart and apart[j])  # noqa: E731
+  v = {num[j] for j in range(len(ks)) if main[j] and not off(j)}
+  d = {num[j] for j in heads} | {num[j] for j in range(len(ks)) if begins and begins[j]}
+  return ["verify" if p in v else "draft" if p in d else "catch-up" for p in num], num
+
+
+def pass_numbers(ks:list[tuple], ups:list[int], begins:list[bool] | None = None, apart:list[bool] | None = None) -> list[int]:
+  """Each launch's host round trip (pass): a new one at every idle gap in which an input copy starts (ups: start ns), at
+  every launch begins marks (draft_begins: an engine whose draft pass runs on the device with no round trip), and where
+  the backend changes (apart: backend_split)."""
+  num, n, end, prev = [0] * len(ks), 0, None, None
+  for j in sorted(range(len(ks)), key=lambda j: ks[j][:2]):
+    if end is not None and ((ks[j][0] > end and bisect.bisect_left(ups, ks[j][0]) > bisect.bisect_left(ups, end)) or (begins and begins[j])
+                            or (apart and apart[j] != prev)):
+      n += 1
+    num[j], end, prev = n, ks[j][1] if end is None else max(end, ks[j][1]), apart[j] if apart else None
+  return num
+
+
+def draft_begins(names:list[str], engine:str | list[str] | None) -> list[bool] | None:
+  """Per launch, whether it is a draft pass's first (the engine's decode row draft_pass_start: a pattern for the kernel
+  every draft pass opens with, when the pass has no output layer a shapes row names and no input copy before it); None
+  for an engine whose row states none."""
+  pat = ((decode_row(engine) or {}).get("draft_pass_start") or {}).get("pattern")
+  return [bool(re.search(pat, n)) for n in names] if pat else None
+
+
+def submit_streams(tl:Timeline) -> dict[str, Any]:
+  """Each kernel's and copy's submit stream: the stream the host put the work on, which names the backend (an engine
+  context's queue) that ran it. Eager work: its own stream. A graph's kernels and copies run on the graph's own streams
+  (the trace's streamId is then the graph's, one per launch or replay), so their submit stream is the launching call's:
+  the stream of the next call on the same thread that puts eager work on a stream (a copy, a launch, a stream sync, an
+  event record: a backend reads or fences its graph's results on its own queue), else of the previous such call; None
+  when neither exists. Returns {kernels, copies, by: {eager, graph_next, graph_previous, unresolved}, disagree: graph
+  launches whose previous and next stream calls name different streams (the next one is taken)}; {"refused": why} when
+  the reader gave no graph or call-stream facts (an older export: the trace's streams are all there is)."""
+  if not tl.kernel_graphs or not tl.call_streams or not tl.kernel_correlations or not tl.call_correlations:
+    return {"refused": "the export has no graph ids or call streams (CUPTI graphId, the sync and event rows): only the trace's own streams"}
+  at = {c: i for i, c in enumerate(tl.call_correlations) if c is not None}
+  by_thread: dict[Any, list[int]] = {}
+  for i, t in enumerate(tl.call_threads):
+    by_thread.setdefault(t, []).append(i)
+  nxt_of, prv_of = {}, {}   # per call: the next / previous stream a call on its thread names (one pass each way)
+  for xs in by_thread.values():
+    cur = None
+    for i in reversed(xs):
+      nxt_of[i], cur = cur, tl.call_streams[i] if tl.call_streams[i] is not None else cur
+    cur = None
+    for i in xs:
+      prv_of[i], cur = cur, tl.call_streams[i] if tl.call_streams[i] is not None else cur
+  memo: dict[int, tuple[Any, str]] = {}
+  by = dict.fromkeys(("eager", "graph_next", "graph_previous", "unresolved"), 0)
+  disagree = 0
+
+  def launch(corr:Any) -> tuple[Any, str]:
+    nonlocal disagree
+    if (i := at.get(corr)) is None:
+      return None, "unresolved"
+    if i not in memo:
+      nxt, prv = nxt_of[i], prv_of[i]
+      disagree += nxt is not None and prv is not None and nxt != prv
+      memo[i] = (nxt, "graph_next") if nxt is not None else (prv, "graph_previous") if prv is not None else (None, "unresolved")
+    return memo[i]
+
+  def one(stream:Any, graph:Any, corr:Any) -> Any:
+    if graph is None:
+      by["eager"] += 1
+      return stream
+    s, how = launch(corr)
+    by[how] += 1
+    return s
+
+  ks = [one(k[3], g, c) for k, g, c in zip(tl.kernels, tl.kernel_graphs, tl.kernel_correlations)]
+  cg = tl.copy_graphs or [None] * len(tl.copies)
+  cc = tl.copy_correlations or [None] * len(tl.copies)
+  graphed = {c for c, g in zip(tl.kernel_correlations, tl.kernel_graphs) if g is not None}   # a graph's copy may carry no node id
+  cs = [one(x.get("stream"), g if g is not None or c not in graphed else c, c) for x, g, c in zip(tl.copies, cg, cc)]
+  return {"kernels": ks, "copies": cs, "by": by, "disagree": disagree}
+
+
+def backend_split(tl:Timeline, sub:list[Any], wins:list[tuple[int, int]], heads:set[int] | None = None) -> dict[str, Any]:
+  """The target's backend: the resolved submit stream with the most kernel busy time in the windows (a draft model is the
+  smaller by design: it must cost less than the verify it saves). The draft's: the busiest other stream that launches an
+  output layer in the windows (heads: kernel indexes, output_layers); none without heads, or when no other stream
+  computes one (no draft model: a side or prefetch stream is no draft). apart[j]: kernel j ran on the draft's backend;
+  any other stream and an unresolved launch keep their place in time (T13 S: a read-ahead stream split each verify
+  into tiny passes when every other stream counted as the draft's). Each stream's busy ms, unresolved apart."""
+  st = sorted(wins)
+  starts = [a for a, _ in st]
+  busy: dict[Any, float] = {}
+  holds: set[Any] = set()
+  for j, ((s, e, *_), q) in enumerate(zip(tl.kernels, sub)):
+    if (i := bisect.bisect_right(starts, s) - 1) >= 0 and s < st[i][1]:
+      busy[q] = busy.get(q, 0.0) + (e - s) / 1e6
+      if heads and j in heads:
+        holds.add(q)
+  known = [q for q in busy if q is not None]
+  target = max(known, key=lambda q: busy[q]) if known else None
+  rest = [q for q in known if q != target and q in holds]
+  draft = max(rest, key=lambda q: busy[q]) if rest else None
+  return {"target": target, "draft": draft, "unresolved_ms": busy.get(None, 0.0),
+          "busy_ms": {str(q): v for q, v in sorted(((q, v) for q, v in busy.items() if q is not None), key=lambda x: -x[1])},
+          "apart": [draft is not None and q == draft for q in sub]}
+
+
+def transitions(tl:Timeline, wins:list[tuple[int, int]], roles:list[str], passes:list[int], steps:int, waits:re.Pattern) -> dict[str, Any]:
+  """GPU idle (no kernel, no copy) per decode step in the decode windows, keyed by the passes around each gap (pass_roles,
+  aligned with tl.kernels): "draft -> verify", or "inside verify" within one pass (gaps between a forward's launches; a
+  graph re-capture sits in the round trip before the pass, where its inputs are copied). Per key: round trips a step
+  (launch pairs, however many pieces copies cut the idle into) and blocked_ms, the kernel time while the host sat in a
+  wait call (waits: gap_causes host_waits; overlapping waits merged) that ended in the gap: what a host that ran ahead
+  could overlap. host_blocked_ms: every wait's kernel time a step. Engine-neutral: roles and the wait row are inputs."""
+  order = sorted(range(len(tl.kernels)), key=lambda j: tl.kernels[j][:2])
+  by_end = sorted(range(len(tl.kernels)), key=lambda j: tl.kernels[j][1])
+  kst, ken = [tl.kernels[j][0] for j in order], [tl.kernels[j][1] for j in by_end]
+  ops = sorted([(s, e) for s, e, *_ in tl.kernels] + [(c["start_ns"], c["end_ns"]) for c in tl.copies])
+  ost = [o[0] for o in ops]
+  hold = [tuple(x) for x in union((s, e) for s, e, n in tl.calls if waits.search(n))]
+  ends = sorted((e, s) for s, e in hold)
+  rows: dict[str, dict[str, Any]] = {}
+  blocked = 0.0
+  for a, b in wins:
+    au = [x for x in union(ops[bisect.bisect_left(ost, a):bisect.bisect_left(ost, b)]) if x[1] > a and x[0] < b]
+    ku = union((tl.kernels[j][0], tl.kernels[j][1]) for j in order[bisect.bisect_left(kst, a):bisect.bisect_left(kst, b)])
+    kus = [x[0] for x in ku]
+    busy = lambda s, e: meet([[s, e]], ku[max(0, bisect.bisect_right(kus, s) - 1):bisect.bisect_left(kus, e)])  # noqa: E731
+    for g0, g1 in idle_gaps(au):
+      i, k = bisect.bisect_right(ken, g0) - 1, bisect.bisect_left(kst, g1)
+      if i < 0 or k >= len(order):
+        continue
+      p, q = by_end[i], order[k]
+      r = rows.setdefault(f"inside {roles[p]}" if passes[p] == passes[q] else f"{roles[p]} -> {roles[q]}", {"ms": 0.0, "edges": set(), "blocked_ms": 0.0})
+      r["ms"] += (g1 - g0) / 1e6
+      r["blocked_ms"] += sum(busy(s, g0) for e, s in ends[bisect.bisect_left(ends, (g0,)):bisect.bisect_right(ends, (g1, g1))]) / 1e6
+      r["edges"].add((p, q))
+    blocked += sum(busy(s, min(e, b)) for s, e in hold[bisect.bisect_left(hold, (a,)):bisect.bisect_left(hold, (b,))]) / 1e6
+  return {"steps": steps, "host_blocked_ms": blocked / steps, "rows": [{"transition": k, "ms": v["ms"] / steps, "gaps": len(v["edges"]) / steps,
+                                                                         "blocked_ms": v["blocked_ms"] / steps} for k, v in sorted(rows.items(), key=lambda x: -x[1]["ms"])]}
+
+
 def budget(tl:Timeline, *, wall_ms:float | None = None, engine:str | list[str] | None = None, vendor:str | None = None,
            span:tuple[int, int] | None = None, gap_ms:float = GAP_MS, tolerance_ms:float | None = None,
            families_table:dict[str, Any] | None = None, causes_table:dict[str, Any] | None = None,
            what:str | None = None, labels:list[str] | None = None, span_is_window:bool = False,
-           decode:bool = False) -> dict[str, Any]:
+           decode:bool = False, idle_spans=None) -> dict[str, Any]:
   """The time budget of one request (boltbeam.time_budget.v1, schemas/time_budget.schema.json). span: the request's
   [start, end) in trace ns (None: the whole trace). wall_ms: the client's wall time for it (None: host time outside the
   window is not known and the sum is checked over the window alone). decode: the tables' decode rows are read first
@@ -398,7 +645,7 @@ def budget(tl:Timeline, *, wall_ms:float | None = None, engine:str | list[str] |
   fams, other = kernel_families(tl.kernels, families_for(engine, vendor, families_table, decode), labels)
   rows, cpu, cause_words = causes(causes_table, decode)
   big = [g for g in gaps if g[1] - g[0] >= gap_ms * 1e6]
-  attributed = attribute_gaps(big, tl.calls, tl.kernels, rows, cpu)
+  attributed = attribute_gaps(big, tl.calls, tl.kernels, rows, cpu, idle_spans=idle_spans)
   by_cause: dict[str, dict[str, Any]] = {}
   for g in attributed:
     for c, ns in g["causes"].items():
@@ -460,33 +707,36 @@ def request_budget(db:str | pathlib.Path, driver:dict[str, Any], index:int, **kw
 # --- a decode request: its forwards, and a step per token the target model verifies ------------------------------
 
 def forward_rule(table:dict[str, Any] | None = None) -> dict[str, Any]:
-  """How a trace is cut into forwards (kernel_families.json `forward`): the copy kind that reads a forward's result back
+  """How a trace is cut into forwards (kernel_registry.json `forward`): the copy kind that reads a forward's result back
   (the host needs it to pick the next token), the copy kind a step's input arrives by, the families that run once per
   layer, the tail rows (the last launch of a family in a forward becomes another: the output layer), and the family a
   draft forward's kernels go to. Fails closed on a family the table does not list."""
-  t = table or _table("kernel_families.json")
+  t = table or _table("kernel_registry.json")
   f = t["forward"]
   named = [*f["layer_families"], f["draft"], *(x for r in f["tail"] for x in (r["family"], r["becomes"]))]
   if bad := [x for x in named if x not in t["families"]]:
-    raise ValueError(f"kernel_families.json: forward names a family the table does not list: {bad[0]}")
+    raise ValueError(f"kernel_registry.json: forward names a family the table does not list: {bad[0]}")
   return f
 
 
-def decode_row(engine:str | list[str] | None, table:dict[str, Any] | None = None) -> dict[str, Any] | None:
-  """The engine's decode row (kernel_families.json engines.<key>.decode, the first along the chain a fork's rows are read
-  in): how many tokens its prompt forward gives, how many forwards a prompt takes, and how many draft forwards it runs
-  per drafted token and per forward of the model (null: its draft passes run inside a step with no result read between)."""
-  t = (table or _table("kernel_families.json")).get("engines") or {}
-  todo, seen = list(engine_keys(engine)), set()
+def registry_engines(table:dict, engine:str | list[str] | None, *, depth_first=False):
+  """Visit each engine once. Timing rules follow each fork immediately, decode uses caller priority first."""
+  engines, todo, seen = table.get("engines") or {}, engine_keys(engine), set()
   while todo:
     key = todo.pop(0)
-    if key in seen or key not in t:
-      continue
+    if key in seen or key not in engines: continue
     seen.add(key)
-    if "decode" in t[key]:
-      return t[key]["decode"]
-    todo += t[key].get("also") or []
-  return None
+    yield key, engines[key]
+    children = engines[key].get("also") or []
+    if depth_first: todo[:0] = children
+    else: todo.extend(children)
+
+
+def decode_row(engine:str | list[str] | None, table:dict[str, Any] | None = None) -> dict[str, Any] | None:
+  """The engine's decode row (kernel_registry.json engines.<key>.decode, the first along the chain a fork's rows are read
+  in): how many tokens its prompt forward gives, how many forwards a prompt takes, and how many draft forwards it runs
+  per drafted token and per forward of the model (null: its draft passes run inside a step with no result read between)."""
+  return next((e["decode"] for _, e in registry_engines(table or _table("kernel_registry.json"), engine) if "decode" in e), None)
 
 
 def decode_steps(tokens:int, accepted:int, row:dict[str, Any] | None) -> int:
@@ -496,16 +746,11 @@ def decode_steps(tokens:int, accepted:int, row:dict[str, Any] | None) -> int:
 
 
 def shape_rows(engine:str | list[str] | None, target_id:str | None, extra:list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
-  """The engine's `shapes` rows (kernel_families.json) along its `also` chain, each with the chip's by_target facts merged
+  """The engine's `shapes` rows (kernel_registry.json) along its `also` chain, each with the chip's by_target facts merged
   in, after `extra` rows (an installed kernel manifest's, kernel_ledger.manifest_rows): what a matmul launch computes."""
-  t, todo, seen = _table("kernel_families.json")["engines"], list(engine_keys(engine)), set()
   out = [{**r, "re": re.compile(r["pattern"])} for r in extra or []]
-  while todo:
-    if (key := todo.pop(0)) in seen or key not in t:
-      continue
-    seen.add(key)
-    out += [{**r, **(r.get("by_target") or {}).get(target_id or "", {}), "re": re.compile(r["pattern"])} for r in t[key].get("shapes") or []]
-    todo += t[key].get("also") or []
+  for _, e in registry_engines(_table("kernel_registry.json"), engine):
+    out += [{**r, **(r.get("by_target") or {}).get(target_id or "", {}), "re": re.compile(r["pattern"])} for r in e.get("shapes") or []]
   return out
 
 
@@ -513,26 +758,41 @@ def shape_of(name:str, rows:list[dict[str, Any]]) -> dict[str, Any] | None:
   return next((r for r in rows if r["re"].search(name)), None)
 
 
+def shape_index(names, rows):
+  """One ordered match per distinct symbol in this capture, scoped to the given manifest."""
+  return {name:shape_of(name, rows) or {} for name in dict.fromkeys(names)}
+
+
 def per_columns(rpb:Any, cols:int) -> list[int]:
   """A shapes row's rows per block at this column count (a list, or keyed "1" and "more")."""
   return rpb if isinstance(rpb, list) else rpb.get("1" if cols == 1 else "more", [])
 
 
-def out_rows(row:dict[str, Any], grid_x:int, cols:int) -> set[int]:
-  """The output rows a launch of this shapes row computes: its own `n` (a kernel built for one shape) or gridX x rows per block.
-  A row whose rows per block are a chip's fact (by_target) and has none for this chip is a ValueError with the row to add:
-  its launches cannot be joined to the model's matrices on this chip, and a guess would join them to the wrong ones."""
+def out_rows(row:dict[str, Any], grid:Any, cols:int) -> set[int]:
+  """The output rows a launch of this shapes row computes: its own `n` (a kernel built for one shape) or the grid's row
+  axis (gridX, or the row's `grid_axis`) x rows per block; a row whose grid is ceil(N / rows per block) (`rows_ceil`: the
+  last block partly idle) computes any N that rounds up to it. A row whose rows per block are a chip's fact (by_target)
+  and has none for this chip is a ValueError with the row to add: its launches cannot be joined to the model's matrices
+  on this chip, and a guess would join them to the wrong ones."""
   if not row.get("n") and "rows_per_block" not in row:
-    raise ValueError(f"data/kernel_families.json has no rows per block for {row['re'].pattern} on this chip (its by_target rows: "
+    raise ValueError(f"data/kernel_registry.json has no rows per block for {row['re'].pattern} on this chip (its by_target rows: "
                      f"{', '.join(sorted(row.get('by_target') or {})) or 'none'}): add this chip's, from the engine's own table")
-  return set(row["n"]) if row.get("n") else {grid_x * b for b in per_columns(row["rows_per_block"], cols)}
+  x = grid[row.get("grid_axis", 0)] if isinstance(grid, (tuple, list)) else grid
+  return set(row["n"]) if row.get("n") else {n for b in per_columns(row["rows_per_block"], cols) for n in range(x * b - (b - 1 if row.get("rows_ceil") else 0), x * b + 1)}
 
 
 def output_layers(names_grids:list[tuple[str, Any]], rows:list[dict[str, Any]], vocab:int) -> list[int]:
   """The indexes of the launches that compute the output layer: a matmul (its shapes row) whose output rows, at one column
-  or more, are the vocabulary's. Every forward of the model and of a draft head ends with one."""
-  return [i for i, (n, g) in enumerate(names_grids) if g and (r := shape_of(n, rows)) and r["op"] == "matmul"
-          and vocab in {x for c in (1, 2) for x in out_rows(r, g[0], c)}]
+  or more, are the vocabulary's (vocab's `rows` when it has them: kernel_ledger.Vocab, the unpadded count too). Every
+  forward of the model and of a draft head ends with one."""
+  want = getattr(vocab, "rows", None) or {vocab}
+  def is_head(r:dict[str, Any], grid:Any) -> bool:
+    if r["op"] == "output_terminal": return True
+    if bound := r.get("head_binding"):
+      return getattr(vocab,"head_key",None)==tuple(bound["weight"]) and list(grid)==bound["grid"]
+    return r["op"]=="matmul" and bool(want & {x for c in (1,2) for x in out_rows(r,grid,c)})
+  index = shape_index((n for n,g in names_grids if g), rows)
+  return [i for i,(n,g) in enumerate(names_grids) if g and (r:=index[n]) and is_head(r,g)]
 
 
 def forwards(tl:Timeline, fams:list[str], rule:dict[str, Any], heads:list[int] | None = None,
@@ -576,7 +836,7 @@ def forwards(tl:Timeline, fams:list[str], rule:dict[str, Any], heads:list[int] |
   return segs
 
 
-def classify(segs:list[dict[str, Any]], mains:int, catchups:int = 0, drafted:tuple[int, int] = (0, 0), at_heads:bool = False) -> bool:
+def classify(segs:list[dict[str, Any]], mains:int, catchups:int = 0, drafted:tuple[int, int] = (0, 0), at_heads:bool = False, wide:bool = False) -> bool:
   """Mark each forward main (the whole model) or draft from the engine's counts: `mains` forwards of the model,
   `catchups` catch-up passes of the draft head (one per model forward, when the engine runs them) and between drafted[0]
   and drafted[1] draft passes (the drafted tokens, and at most the passes the engine runs without counting them). The
@@ -585,7 +845,9 @@ def classify(segs:list[dict[str, Any]], mains:int, catchups:int = 0, drafted:tup
   launches, a catch-up's y; a build that runs a catch-up and a draft pass with no result read between them shows one
   forward of y + x, counted as both; when catch-up and draft are one shape they are counted together). Each draft
   forward gets "passes" (the head passes it holds) and "catchups". No catch-up and no draft: every forward is the
-  model's. False when no split and shapes give the counts: the cut is refused, never guessed."""
+  model's. False when no split and shapes give the counts: the cut is refused, never guessed. wide (asked only when no
+  cut fits without it): a forward of a catch-up and a draft pass run with no read between, the pass its shape less a
+  catch-up's; the prompt's own catch-up run in the first draft forward, after the mark (one catch-up more than counted)."""
   lo, hi = drafted
   if not (catchups or hi):
     for x in segs:
@@ -594,24 +856,27 @@ def classify(segs:list[dict[str, Any]], mains:int, catchups:int = 0, drafted:tup
   freq: dict[int, int] = {}
   for x in segs:
     freq[x["layers"]] = freq.get(x["layers"], 0) + 1
-  for c in sorted(freq):
+  for c, late in [(c, late) for late in ((0, 1) if wide else (0,)) for c in sorted(freq)]:
     low = [x for x in segs if x["layers"] < c]
     if not low or len(segs) - len(low) != mains:
       continue
     shapes = sorted({x["layers"] for x in low}, key=lambda n: -freq[n])
     tails = sum(1 for x in segs if x.get("tail") and x["layers"] >= c)  # a catch-up after a main forward's output layer
-    for d in shapes:  # a catch-up's shape is a forward's own, or a forward's less one draft pass (cut at output layers, they share one)
-      for u in (list(dict.fromkeys([*shapes, *((n - d for n in shapes if n > d) if at_heads else ())])) if catchups else [None]):
-        got = _passes(low, d, u)
-        if got is None:
-          continue
-        a, b = sum(g[0] for g in got) + tails, sum(g[1] for g in got)
-        if (catchups + lo <= a + b <= catchups + hi) if u in (None, d) else (a == catchups and lo <= b <= hi):
-          for x in segs:
-            x["kind"], x["passes"], x["catchups"] = ("main", 0, 0)
-          for x, (ca, dr) in zip(low, got):
-            x["kind"], x["passes"], x["catchups"] = "draft", ca + dr, ca
-          return True
+    both = [(n - u, u) for u in shapes for n in shapes if n - u > 0 and n - u not in shapes] if wide and catchups and not at_heads else []
+    for d, u in [(d, u) for d in shapes for u in (list(dict.fromkeys([*shapes, *((n - d for n in shapes if n > d) if at_heads else ())])) if catchups else [None])] + both:
+      # a catch-up's shape is a forward's own, or a forward's less one draft pass (cut at output layers they share one); cut at
+      # result reads, a catch-up run with its draft pass and no read between is one forward of both: the pass a forward's
+      # shape less a catch-up's, tried after every pair of shapes seen
+      got = _passes(low, d, u)
+      if got is None:
+        continue
+      a, b = sum(g[0] for g in got) + tails, sum(g[1] for g in got)
+      if (catchups + lo <= a + b <= catchups + hi) if u in (None, d) else (a == catchups + late and lo <= b <= hi and (not late or (low[0] is segs[0] and got[0][0]))):
+        for x in segs:
+          x["kind"], x["passes"], x["catchups"] = ("main", 0, 0)
+        for x, (ca, dr) in zip(low, got):
+          x["kind"], x["passes"], x["catchups"] = "draft", ca + dr, ca
+        return True
   return False
 
 
@@ -683,7 +948,7 @@ def decode_budget(tl:Timeline, *, tokens:int, accepted:int = 0, drafted:int = 0,
                   input_rows:dict[str, int] | None = None, streaming:dict[str, Any] | None = None, prompt_from_counts:bool = False,
                   families_table:dict[str, Any] | None = None, output_row_bytes:int | None = None,
                   causes_table:dict[str, Any] | None = None, what:str | None = None, vocab:int | None = None,
-                  target_id:str | None = None) -> dict[str, Any]:
+                  target_id:str | None = None, engine_row:dict[str, Any] | None = None) -> dict[str, Any]:
   """The time budget of one decode request (budget, over the whole request) and its `decode` part. The request is cut
   into forwards (forwards). The prompt's are every forward whose result was read before the first generated token
   reached the client (first_token, trace ns: the driver's mark), however many the server ran (batches, checkpoints,
@@ -699,10 +964,12 @@ def decode_budget(tl:Timeline, *, tokens:int, accepted:int = 0, drafted:int = 0,
   rest give the engine's counts (said in the record: the count check is then weaker, it chose the prompt).
   vocab: the header's vocabulary (its output layer's rows): forwards are then cut at output-layer launches (the engine's
   shapes rows, the chip's facts by target_id), not at result reads, so reads inside a forward do not split it.
-  output_row_bytes: the model's output row, for forwards (layers on the CPU hand activations back between results)."""
+  output_row_bytes: the model's output row, for forwards (layers on the CPU hand activations back between results).
+  engine_row: the decode row for this request's draft head (a block head's: workflow/kernel_ledger.draft_row, one pass a
+  block of `block` tokens), in place of the engine's own."""
   tl = clip(tl, span)
-  t = families_table or _table("kernel_families.json")
-  rule, row = forward_rule(t), decode_row(engine, t)
+  t = families_table or _table("kernel_registry.json")
+  rule, row = forward_rule(t), engine_row or decode_row(engine, t)
   fams = launch_families(tl.kernels, families_for(engine, vendor, t, True))
   heads = output_layers(list(zip((k[2] for k in tl.kernels), tl.grids)), shape_rows(engine, target_id), vocab) if vocab and tl.grids else None
   segs = forwards(tl, fams, rule, heads, output_row_bytes)
@@ -710,17 +977,17 @@ def decode_budget(tl:Timeline, *, tokens:int, accepted:int = 0, drafted:int = 0,
   steps_expected = decode_steps(tokens, accepted, row)
   per = (row or {}).get("draft_forwards") if k else None
   catchups = per["per_main_forward"] * steps_expected if per else 0
-  lo = per["per_draft_token"] * drafted if per else 0
+  lo = (per["per_step"] * steps_expected if "per_step" in per else per["per_draft_token"] * drafted) if per else 0
   span_drafts = (lo, lo + per.get("uncounted_per_step", 0) * steps_expected) if per else (0, 0)
-  fits = lambda rest: classify(rest, steps_expected, catchups, span_drafts, bool(heads))  # noqa: E731
+  fits = lambda rest, wide=False: classify(rest, steps_expected, catchups, span_drafts, bool(heads), wide)  # noqa: E731
   if first_token is not None:
     prompt = [x for x in segs if x["end"] <= first_token]
-    ok = bool(prompt) and fits(segs[len(prompt):])
+    ok = bool(prompt) and (fits(segs[len(prompt):]) or fits(segs[len(prompt):], True))
   elif prompt_from_counts:
-    cut = next((n for n in range(1, len(segs)) if fits(segs[n:])), None)
+    cut, wide = next(((n, w) for w in (False, True) for n in range(1, len(segs)) if fits(segs[n:], w)), (None, False))
     prompt, ok = segs[:cut or 0], cut is not None
     if ok:
-      fits(segs[cut:])  # the marks of the fit
+      fits(segs[cut:], wide)  # the marks of the fit
   else:
     prompt, ok = [], False
   rest = segs[len(prompt):]
@@ -779,6 +1046,8 @@ def decode_budget(tl:Timeline, *, tokens:int, accepted:int = 0, drafted:int = 0,
     "check": check, "gaps": "every gap attributed (no threshold)",
     "layers_per_forward": {"main": sorted({x["layers"] for x in main[1:]}), "draft": sorted({x["layers"] for x in rest if x["kind"] == "draft"})},
     "drafts_apart": bool(row.get("draft_forwards")),
+    **({"block": {"kind": row.get("draft_kind"), "tokens_a_pass": row["block"], "passes_expected": lo, "passes_a_step": sum(x["passes"] - x["catchups"] for x in rest if x["kind"] == "draft" and main[0]["end"] < x["start"] <= main[-1]["end"]) / len(steps),
+                  "tokens_a_step": out_tokens / len(steps), "draft_ms_a_step": sum(x["draft_ms"] for x in steps) / len(steps), "step_ms": decode_ms / len(steps)}} if row.get("block") else {}),
     "draft_forwards": sum(x["draft_forwards"] for x in steps), "draft_forwards_holding_more": sum(x.get("passes", 0) > 1 for x in rest),
     "catchups": sum(x.get("catchups", 0) for x in rest),
     "input_rows": input_rows or {}, "input_element_bytes": row.get("host_rows_element_bytes"), "streaming": streaming or {"streamed": False},
@@ -798,6 +1067,20 @@ def decode_budget(tl:Timeline, *, tokens:int, accepted:int = 0, drafted:int = 0,
     "steps_list": steps,
   }
   return {**whole, "decode": decode}
+
+
+def session_rows(turns:list[dict[str, Any]], window:str, k:int, model:dict[int, int] | None = None) -> list[dict[str, Any]]:
+  """A traced session-ab run's turns of one capture window as decode driver rows (request_decode_budget reads them): the
+  request's span (span_ns: the client's send to its last byte, host monotonic clock), the engine's tokens and draft
+  counters (no count of verify steps that drafted: a bound that needs it is refused), k the draft count the run asked.
+  No first-token mark: session-ab's ttft_ms is the first visible text, which can come a step after the first token (the
+  Inkling 2 Mini DFlash2 trace: two forwards late), so the counts place the prompt (--prompt-from-counts). model: each
+  turn's tokens drafted by a model pass (session_ab.model_drafted), kept as model_draft_tokens where a mix's n-gram drafts make them fewer."""
+  return [{"prompt": f"turn {t['i']}", "depth": int(t.get("cache_n") or 0) + int(t.get("prompt_n") or 0), "k": k, "tokens": int(t["predicted_n"]),
+           "decode_tok_s": t["predicted_n"] / t["predicted_ms"] * 1e3, "span_ns": t["span_ns"],
+           "spec": {"draft_tokens": int(t.get("draft_n") or 0), "accepted_tokens": int(t.get("draft_accepted") or 0),
+                    **({"model_draft_tokens": m} if (m := (model or {}).get(t["i"], int(t.get("draft_n") or 0))) != int(t.get("draft_n") or 0) else {})}}
+          for t in turns if t.get("win") == window and t.get("span_ns") and t.get("predicted_ms")]
 
 
 def spans_from_trace(tl:Timeline, walls_ms:list[float]) -> list[tuple[int, int]]:
@@ -835,5 +1118,116 @@ def request_decode_budget(db:str | pathlib.Path, row:dict[str, Any], *, tl:Timel
   streaming = {"streamed": bool(row.get("streamed")), "unstreamed_tok_s": (ctl or {}).get("decode_tok_s"),
                "pct": 100.0 * (ctl["decode_tok_s"] / row["decode_tok_s"] - 1) if ctl and row.get("decode_tok_s") else None}
   return decode_budget(tl, span=span, wall_ms=(span[1] - span[0]) / 1e6, tokens=int(row["tokens"]),
-                       accepted=int(spec.get("accepted_tokens") or 0), drafted=int(spec.get("draft_tokens") or 0), k=int(row.get("k") or 0),
+                       accepted=int(spec.get("accepted_tokens") or 0), drafted=int(spec.get("model_draft_tokens", spec.get("draft_tokens")) or 0), k=int(row.get("k") or 0),
                        first_token=None if mark is None or trace_span else mark - tl.monotonic_origin_ns, streaming=streaming, **kw)
+
+
+def compare_steps(base, rec, counts, steps, wall, pairs):
+  """Exclusive trace accounting. Different graphs, outputs and formats can confound every row."""
+  import math
+  def positive(v):
+    if not math.isfinite(v) or v <= 0: raise ValueError("expected finite positive measurement")
+    return v
+  def take(d, names):
+    values = [d.pop(n) for n in names.split(",")]
+    if any(not math.isfinite(x) or x < 0 for x in values): raise ValueError("bad family time")
+    return sum(values)
+  a = {k:v["exclusive_ms"] for k,v in base["families"].items()}
+  b = {r["family"]:r["ms"]/positive(steps) for r in rec["families"]}
+  a["stock_q8"] = base["stock_q8"]["exposed"]
+  rows = []
+  def row(name,x,y):
+    if not math.isfinite(x-y): raise ValueError("invalid step delta")
+    rows.append(dict(family=name,base_ms=x,reference_ms=y,lead_ms=x-y))
+  if not pairs or not rec["sums"] or not base["trace_sha256"]: raise ValueError("missing family pairs or evidence")
+  for name, members in pairs:
+    if name not in counts or counts[name]<=0: raise ValueError("expected one observed reference family")
+    row(name,take(a,members),take(b,name))
+    rows[-1].update(base_members=members,reference_launches=counts[name]/steps)
+  for k in ("idle","copies"):
+    row("copies or unjoined vs exposed copies" if k=="copies" else k,base["waterfall"][k],rec["idle_ms" if k=="idle" else "exposed_copy_ms"]/steps)
+  x,y = positive(base["trace"]),positive(rec["window_ms"])/steps
+  row("remaining",x-sum(r["base_ms"] for r in rows),y-sum(r["reference_ms"] for r in rows))
+  if min(rows[-1]["base_ms"],rows[-1]["reference_ms"]) < -1e-8: raise ValueError("overlapping family charges")
+  row("wall minus trace",positive(base["wall"])-x,positive(wall)-y)
+  return dict(rows=rows,unpaired=[sorted(a),sorted(b)],lead_ms=base["wall"]-wall,
+              launches=[positive(base["launches"]["all"]),sum(counts.values())/steps],
+              trace_steps=[positive(base["steps"]),steps],base_turns=base["turns"],base_sha256=base["trace_sha256"],
+              scope="Unverified request pairing. Descriptive only. Check prompt, power, width, precision and output separately before attribution.")
+
+
+def check_histogram(r):
+  if type(r["steps"])!=int or r["steps"]<=0 or any(type(n)!=int or n<0 for n in r["widths"]) or sum(r["widths"])!=r["steps"]:
+    raise ValueError("invalid reference width histogram")
+
+
+def compare_control(on, off, depth, path_on, path_off):
+  """Replay sensitivity only. A matching histogram cannot establish reply identity."""
+  import math
+  from boltbeam.core.canonical import sha256_file
+  if sha256_file(pathlib.Path(path_on))==sha256_file(pathlib.Path(path_off)): raise ValueError("control repeats one file")
+  for row in (on,off):
+    check_histogram(row)
+    if row["n"]!=depth or not 0<row["ms_step"]<math.inf: raise ValueError("invalid control depth or timing")
+  changed=[k for k in ("tokens","steps","widths","first_eos") if on[k]!=off[k]]
+  return dict(paths=[path_on,path_off],ms_step=[on["ms_step"],off["ms_step"]],changed=changed,
+              disabled_minus_enabled_ms=off["ms_step"]-on["ms_step"],identity="unknown",direction="caller supplied")
+
+
+def width_intervals(kernels, marker, pattern, histogram):
+  """Bin complete marker-end intervals by current verify branch, keeping the censored first width."""
+  from collections import Counter, defaultdict
+  rx = re.compile(pattern)
+  markers=sorted((s,e) for s,e,name,_ in kernels if name==marker)
+  if len(markers)<2 or any(s>=e or i and s<markers[i-1][1] for i,(s,e) in enumerate(markers)): raise ValueError("need two or more nonoverlapping markers")
+  ends=[e for _,e in markers]
+  if rx.groups!=1 or len(ends)!=sum(histogram):
+    raise ValueError("need one width group and distinct markers matching the replay count")
+  tags = [set() for _ in ends]
+  for start,end,name,_ in kernels:
+    if match:=rx.fullmatch(name):
+      i=bisect.bisect_right(ends,start)
+      if i==len(ends) or end>ends[i] or end<=start: raise ValueError("width witness crosses marker")
+      tags[i].add(int(match[1] or ""))
+  if any(len(s)!=1 for s in tags): raise ValueError("missing or conflicting width witness")
+  widths=[next(iter(s)) for s in tags]
+  if min(widths)<1 or Counter(widths)!={k:n for k,n in enumerate(histogram) if n}: raise ValueError("width histogram mismatch")
+  bins=defaultdict(list)
+  for w,x,y in zip(widths[1:],ends[:-1],ends[1:],strict=True): bins[w].append((y-x)/1e6)
+  return dict(witness=pattern,censored_first=widths[0],scope="traced marker ends, observed mix, no causal assignment",
+              by_width={w:dict(intervals=len(v),mean_ms=sum(v)/len(v)) for w,v in sorted(bins.items())})
+
+
+def launch_requests(entries, pattern):
+  """Report what the manifest requests, never infer effective hardware overlap."""
+  rx=re.compile(pattern)
+  out={}
+  for entry in entries:
+    for stage in entry.get("launches",[entry]):
+      name=stage.get("kernel",{}).get("symbol","")
+      if rx.fullmatch(name):
+        pdl=stage["launch"].get("pdl",False)
+        if type(pdl)!=bool or (name in out and out[name]!=pdl): raise ValueError("ambiguous PDL request "+name)
+        out[name]=pdl
+  if not out: raise ValueError("no matching launch")
+  return dict(symbols=out,requested=sum(out.values()),distinct=len(out))
+
+
+def logical_reads(kernels,bounds,steps):
+  """Logical payload bounds, never counter bytes. Duration includes overlap and waits."""
+  if type(steps)!=int or steps<1: raise ValueError("invalid step count")
+  totals={}
+  for pattern,low,high in bounds:
+    lo,hi=int(low),int(high)
+    if not 0<lo<=hi<=2**63-1: raise ValueError("invalid logical byte range")
+    rx=re.compile(pattern)
+    by_name={}
+    for start,end,name,_ in kernels:
+      if rx.fullmatch(name):
+        if name in totals or end<=start: raise ValueError(f"overlap or invalid duration for {name}")
+        by_name.setdefault(name,[]).append(end-start)
+    if not by_name: raise ValueError(f"no logical read match for {pattern}")
+    for name,ns in by_name.items():
+      totals[name]=dict(pattern=pattern,launches=len(ns),mean_us=sum(ns)/len(ns)/1000,bytes_launch=[lo,hi],
+                        MB_step=[v*len(ns)/steps/1e6 for v in (lo,hi)],logical_GBs=[v*len(ns)/sum(ns) for v in (lo,hi)])
+  return totals

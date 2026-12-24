@@ -121,7 +121,7 @@ from boltbeam.workflow import repeat_bands as rb, replay as rw, results as rs, r
 from boltbeam.target.hardware import hardware_profile
 from boltbeam.artifacts.run_io import load_manifest, optional, read_json
 from boltbeam.collectors.capture_scope import PIN_RUNS
-from boltbeam.core.refused import Refused
+from boltbeam.core.refused import Refused, owner_import
 from boltbeam.vocab import SCHEMA_TUI as SCHEMA
 from boltbeam.workflow.text_report import summary_text, why_no_roles
 
@@ -323,13 +323,16 @@ def mtp_long(model:pathlib.Path, long_tokens:int | None, context:int | None, tok
   return lc["context"] - room, f"Speed up's long context, {lc['context']} tokens: {lc['why']}"
 
 
-def mtp_admit(model:pathlib.Path, head:str | None, engine:str, build:str | None, out:pathlib.Path, need:int, extra:list[str] | None = None):
+def mtp_admit(model:pathlib.Path, head:str | None, engine:str, build:str | None, out:pathlib.Path, need:int, extra:list[str] | None = None,
+              allocation:int | None = None):
   """What the sweep asks before it grows past the asked draft counts (fitted at the largest of them): the engine's own fit
   at the new k, at the context the measurement runs (need). None: the engine has no fit, nothing to ask. The callable
   returns None (it fits) or why it does not, and the sweep stops there, said."""
   m = mtp.engine(engine)
   if m is None or not hasattr(m, "fit_context"):
     return None
+  if allocation is not None:
+    need = m.context_size(need, allocation, extra) - m.CONTEXT_HEADROOM
   def admit(k:int) -> str | None:
     try:
       m.fit_context(str(model), head, k=k, need=need, out=out, build=build, extra=extra)
@@ -518,7 +521,9 @@ def mods_page(args, say) -> dict[str, Any]:
   engine = args.engine or mods.only_engine(backend)
   got = mods.run(engine, src=args.src, labels=tuple(args.label) or None, only=args.mod, base=args.base, apply_them=args.apply,
                  backend=backend, rebuild=getattr(args, "rebuild", False), pin=getattr(args, "pin", None), say=say,
-                 target=here, build_only=getattr(args, "allow_build_only", False))
+                 target=here, build_only=getattr(args, "allow_build_only", False), mods_src=getattr(args, "mods_src", None),
+                 name=getattr(args, "name", None), jobs=getattr(args, "jobs", None), no_check=getattr(args, "no_build_check", False),
+                 dry_run=getattr(args, "dry_run", False))
   return {"schema": SCHEMA, "kind": "mods", "engine": engine, **got}  # rows: run reads them at the commit it resolved
 
 
@@ -645,6 +650,8 @@ def main(argv:list[str] | None = None, prog:str = "python -m boltbeam.workflow.s
                  "the run itself never installs (--update-engines is the old name)")
   p.add_argument("--modded", default=None, metavar="KEY", help="run on this modded build of the provider (screen mods --apply, "
                  "builds.json modded) with its mods' switches set (recorded as --engine-env); the Engine picker's \"with mods\" fork")
+  p.add_argument("--build", default=None, help="the engine build to run (a program, its folder or a builds.json key; a modded build's key "
+                 "is --modded); default: the selected build, as the build line says (the engine's variables, the current build, else PATH)")
   p.add_argument("--forced-replay", action="store_true", help="vLLM replay on a backend whose capture records a marked window (vendor_capture.windowed): scripted production capture, exact pairing and forced native repeats")
   p.add_argument("--replay-trace", default=None, help="a replay: a boltbeam.replay_trace.v1 file or a shape's name "
                                                       "(default: the default shape in data/replay_shapes.json)")
@@ -708,13 +715,24 @@ def main(argv:list[str] | None = None, prog:str = "python -m boltbeam.workflow.s
   q.add_argument("--draft", help="the draft model loaded beside it (its weights, KV and rows are in the fit)")
   _context_args(q)
   q.add_argument("--facts-root", action="append", default=[], help="a runs folder: the newest machine facts there")
+  g = q.add_argument_group("the model's row-gathered host table in RAM (workflow/host_table.py)")
+  for flag, meta, words in (("--table-source", "DIR", "the original BF16 checkpoint folder: state the table budget, each format's error and the choice"),
+                            ("--table-tool", "FILE", "the port's llama-quantize (--table-bf16, --table-check, --table-error)"),
+                            ("--memory-record", "SESSION_AB.json", "the server's RAM and one saved conversation, from --arm of this record (run at -lv 4)"),
+                            ("--arm", "NAME", "the arm of --memory-record, or of --qualify-table"),
+                            ("--load-proof", "SESSION_AB.json", "with --qualify-table: a record whose server loaded the table from a full page cache (--cache-state as-left)"),
+                            ("--shipped-table", "FILE", "the table the model shipped with, when it is a file of its own")):
+    g.add_argument(flag, metavar=meta, help=words)
+  g.add_argument("--other-ram", type=float, metavar="GIB", help="other programs' RAM, in place of memcap's history")
+  g.add_argument("--build-table", action="store_true", help="also build and check the chosen table; serves nothing")
+  g.add_argument("--qualify-table", nargs=2, metavar=("RECORD", "SESSION_AB.json"), help="qualify a built table on a session-ab record against the shipped one")
   p.add_argument("--check", action="store_true", help="start the engine once with these flags (a free GPU, a minute or two), "
                  "read its KV cache figures, cache its overhead in the facts and show predicted against measured")
   p = sub.add_parser("tune", help="Tuned for this machine: the engine's knob rows, each with its value, source and reason "
                      "(workflow/tune.py); facts only unless --measure (pipeline progress lines, then the page)")
   p.add_argument("model")
   p.add_argument("--engine", required=True, help="the engine (a provider name)")
-  p.add_argument("--build", help="the build the screen chose (its program or python); default: found as tune finds it")
+  p.add_argument("--build", help="the build the screen chose (its program or python); default: the selected build, as the build line says (--build, the engine's variables, the current build, else PATH)")
   p.add_argument("--measure", action="store_true", help="run the measured rows' sweeps on this machine's GPU")
   p.add_argument("--knob", action="append", help="with --measure: only this knob (repeatable)")
   p.add_argument("--experts-in-ram", help="all, or the first N layers' experts in host RAM (default: the offload plan's)")
@@ -733,11 +751,13 @@ def main(argv:list[str] | None = None, prog:str = "python -m boltbeam.workflow.s
   p.add_argument("--out", required=True, help="the folder the measurement and the logs go to")
   p.add_argument("--engine", default="vllm", help="the engine (a provider name whose row names an MTP measurement: vllm, llama.cpp)")
   p.add_argument("--draft", help="llama.cpp: the MTP head file (default: the one beside the model, collectors/llama_mtp.heads)")
-  p.add_argument("--build", help="the build to measure (any of its programs, as tune takes it; default: found as tune finds it)")
+  p.add_argument("--build", help="the build to measure (any of its programs, as tune takes it; default: the selected build, as the build line says (--build, the engine's variables, the current build, else PATH))")
   p.add_argument("--ks", default=",".join(map(str, mtp.KS)), help="draft counts to measure; k=0 always runs as the baseline")
   p.add_argument("--tokens", type=int, default=mtp.TOKENS, help="tokens generated per prompt and depth")
   p.add_argument("--long-tokens", type=int, help="the long depth's real-text document tokens (data/mtp_long_corpus.json); 0: short only (default: derived, mtp_long)")
   p.add_argument("--context", type=int, help="measure the long depth at this context (tune's asked context)")
+  p.add_argument("--allocation", type=int, help="llama.cpp server capacity, independent of --context/--long-tokens replay depth; actual capacity is verified through /props")
+  p.add_argument("--no-grow", action="store_true", help="measure only --ks plus the k=0 baseline (default: extend the sweep while a larger k could win)")
   p.add_argument("--flags", help="the served command's other engine flags (as tune's --flags), on every measured server: measure the setup that is served")
   p.add_argument("--facts-root", action="append", default=[], help="a runs folder: the measurement is cached in the newest "
                  "machine facts there, where the recommended setup reads it")
@@ -812,6 +832,15 @@ def main(argv:list[str] | None = None, prog:str = "python -m boltbeam.workflow.s
       roots = [pathlib.Path(r).expanduser() for r in args.facts_root]
       out = recommended(_profile_arg(args), target, engine=args.engine, gpus=args.gpus, seqs=args.seqs, context=_context(args),
                         facts=lay.newest_facts(roots, target.target_id), check_in=roots if args.check else None, **_offload_kw(args))
+    elif args.command == "offload" and args.qualify_table:
+      if not (args.arm and args.load_proof):
+        raise Refused("--qualify-table also needs --arm and --load-proof")
+      out = {"kind": "host-table", **owner_import("boltbeam.workflow.host_table").qualify(*args.qualify_table, args.arm, args.load_proof)}
+    elif args.command == "offload" and args.table_source:
+      if missing := [f for f in ("model", "table_tool", "memory_record", "arm") if not getattr(args, f)]:
+        raise Refused(f"--table-source also needs {', '.join(missing)}")
+      out = {"kind": "host-table", **owner_import("boltbeam.workflow.host_table").plan(args.model, engine=args.engine, source=args.table_source, tool=args.table_tool, record=args.memory_record, arm=args.arm,
+                                                     shipped=args.shipped_table, other=args.other_ram, build=args.build_table)}
     elif args.command == "offload":
       target = _target_arg(args.target)
       roots = [pathlib.Path(r).expanduser() for r in args.facts_root]
@@ -839,33 +868,44 @@ def main(argv:list[str] | None = None, prog:str = "python -m boltbeam.workflow.s
       out = engines(cached=args.cached)
     elif args.command == "tune":
       say = (lambda line: print(line, flush=True)) if args.measure else None  # the job's log: progress, then the page
-      out = tuned(str(pathlib.Path(args.model).expanduser()), args.engine, args.build, measure=args.measure, knobs=args.knob,
-                  experts_in_ram=args.experts_in_ram, say=say, prompt=args.prompt, context=args.context, replies=args.replies,
-                  workload=args.workload, settings=args.setting, roots=[pathlib.Path(r).expanduser() for r in args.facts_root],
-                  target=args.target, draft=args.draft, kv=args.kv)
+      with engine_builds.for_command(engine_families.provider_name(args.engine), args.build):
+        out = tuned(str(pathlib.Path(args.model).expanduser()), args.engine, args.build, measure=args.measure, knobs=args.knob,
+                    experts_in_ram=args.experts_in_ram, say=say, prompt=args.prompt, context=args.context, replies=args.replies,
+                    workload=args.workload, settings=args.setting, roots=[pathlib.Path(r).expanduser() for r in args.facts_root],
+                    target=args.target, draft=args.draft, kv=args.kv)
     elif args.command == "gpu-free":
       out = gpu_free(_target_arg(args.target))
     elif args.command == "mtp":
       found = lay.newest_facts_file([pathlib.Path(r).expanduser() for r in args.facts_root], _target_arg(args.target).target_id)
       try:
-        model = pathlib.Path(args.model).expanduser()
-        head = args.draft or (mtp.offer(args.engine, str(model), 1, facts=True) or {}).get("head")
-        ks = [int(k) for k in args.ks.split(",") if k.strip()]
-        out_dir = pathlib.Path(args.out).expanduser()
-        extra = args.flags.split() if args.flags else None
-        long_tokens, why = mtp_long(model, args.long_tokens, args.context, args.tokens, args.engine, head,
-                                    fit_in=out_dir, k_top=max(ks or [1]), build=args.build, extra=extra)
-        record = mtp.measure(args.engine, str(model), ks, backend=_target_arg(args.target).backend,
-                           out=out_dir, tokens=args.tokens, long_tokens=long_tokens, long_why=why, grow=True,
-                           head=head, build=args.build, extra=extra, admit=mtp_admit(model, head, args.engine, args.build, out_dir,
-                                                                        mtp.prompt_set()["room"] + long_tokens + args.tokens, extra))
+        with engine_builds.for_command(engine_families.provider_name(args.engine), args.build):  # its line first, pinned
+          model = pathlib.Path(args.model).expanduser()
+          head = args.draft or (mtp.offer(args.engine, str(model), 1, facts=True) or {}).get("head")
+          ks = [int(k) for k in args.ks.split(",") if k.strip()]
+          out_dir = pathlib.Path(args.out).expanduser()
+          extra = args.flags.split() if args.flags else None
+          m = mtp.engine(args.engine)
+          if args.allocation is not None and not hasattr(m, "context_size"):
+            raise mtp.MtpRefused(f"{args.engine} does not implement explicit --allocation for MTP")
+          if args.allocation is not None and args.long_tokens is None and args.context is None:
+            raise mtp.MtpRefused("--allocation sets capacity only: give --long-tokens or --context for the replay depth")
+          if hasattr(m, "context_size"):
+            m.context_size(0, args.allocation, extra)  # reject conflicting flags before any fit probe starts a server
+          long_tokens, why = mtp_long(model, args.long_tokens, args.context, args.tokens, args.engine, head,
+                                      fit_in=out_dir, k_top=max(ks or [1]), build=args.build, extra=extra)
+          admit = mtp_admit(model, head, args.engine, args.build, out_dir, mtp.prompt_set()["room"] + long_tokens + args.tokens, extra, args.allocation)
+          if args.allocation is not None and admit and (no := admit(max(ks or [1]))):
+            raise mtp.MtpRefused(f"--allocation {args.allocation} does not fit at the largest asked k: {no}")
+          record = mtp.measure(args.engine, str(model), ks, backend=_target_arg(args.target).backend,
+                             out=out_dir, tokens=args.tokens, long_tokens=long_tokens, long_why=why, grow=not args.no_grow,
+                             head=head, build=args.build, extra=extra, admit=admit, **({"allocation": args.allocation} if args.allocation is not None else {}))
       except mtp.MtpRefused as exc:  # refused before or between engines: free the GPU or fix the request, then rerun
         sys.stdout.write(pretty_json({"schema": SCHEMA, "kind": "refused", "error": str(exc), "retry": "after the cause is fixed"}))
         return 2
       except RuntimeError as exc:  # an engine failed; its log is in --out
         sys.stdout.write(pretty_json({"schema": SCHEMA, "kind": "error", "error": str(exc), "logs": str(args.out)}))
         return 1
-      out = {k: record.get(k) for k in ("schema", "model", "prompts", "ks", "sweep", "long_why", "depths", "measured_at", "size_check", "extra_flags")}
+      out = {k: record.get(k) for k in ("schema", "model", "prompts", "ks", "sweep", "long_why", "allocation", "depths", "measured_at", "size_check", "extra_flags")}
       out["cached_in"] = str(found[0]) if found else "not cached: no machine facts for this chip under --facts-root"
       try:
         if found:

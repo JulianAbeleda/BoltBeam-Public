@@ -11,7 +11,7 @@ import pathlib
 import re
 from typing import Any
 
-from boltbeam.artifacts.run_io import MACHINE, MEASURE_STATUS as MEASURE
+from boltbeam.artifacts.run_io import MACHINE, MEASURE_STATUS as MEASURE, optional_record
 
 # Stated thresholds for the item verdicts. Each is a rule with its number, not a fit.
 LAUNCH_HEAVY = 500  # kernel launches per token above this: launch_heavy on the gaps line
@@ -55,13 +55,6 @@ def resolve(run:pathlib.Path, ptr:dict[str, Any]) -> Any:
   return obj
 
 
-def _read(run:pathlib.Path, name:str) -> dict[str, Any]:
-  try:
-    return json.loads((run / name).read_text())
-  except (OSError, ValueError):
-    return {}
-
-
 def _ptr(file:str, path:str | None = None) -> dict[str, Any]:
   return {"file": file, "path": path} if path else {"file": file}
 
@@ -71,12 +64,12 @@ class Facts:
 
   def __init__(self, run:pathlib.Path, trace_file:str | None):
     self.run, self.trace_file = run, trace_file
-    self.trace = _read(run, trace_file) if trace_file else {}
-    self.compare = _read(run, COMPARE)
-    self.machine = _read(run, MACHINE)
-    self.measure = _read(run, MEASURE)
-    self.profile = _read(run, PROFILE)
-    self.trace4 = _read(run, STEP4)
+    self.trace = optional_record(run / trace_file) if trace_file else {}
+    self.compare = optional_record(run / COMPARE)
+    self.machine = optional_record(run / MACHINE)
+    self.measure = optional_record(run / MEASURE)
+    self.profile = optional_record(run / PROFILE)
+    self.trace4 = optional_record(run / STEP4)
 
   def step4_row(self, provider:str | None = None) -> tuple[int, dict[str, Any]] | None:
     """THE measured token's row in step 4's trace, with its index: the same pick as capture_settings.measured_step."""

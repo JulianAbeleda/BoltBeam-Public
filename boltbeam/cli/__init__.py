@@ -6,11 +6,16 @@ import importlib.util
 import sys
 import textwrap
 
-from boltbeam.cli import analysis, doctor, fetch, gemm, mods, ncu, offload, profile, roofline, routing, selfcheck, self_update, speed_up, tui, tune, workflow
+from boltbeam.cli import analysis, builds, doctor, fetch, gemm, mods, ncu, offload, profile, roofline, routing, selfcheck, self_update, speed_up, tui, tune, workflow
 
 # Owner tooling: command modules registered only where the module is present (exp). main and dev lack the file, not this line.
-_OWNER = ("region",)
-_MODULES = (analysis, profile, roofline, workflow, gemm, ncu, selfcheck, doctor, self_update, fetch, speed_up, tui, offload, tune, routing, mods,
+_OWNER = ("region", "lossy_gate")
+# Owner commands inside shared command modules: each registered only where the module it runs is present (cli/region.py,
+# the owner tooling's sentinel, for one whose code is shared but whose use is the owner's). Elsewhere the command is absent.
+OWNER_COMMANDS = {"session-live": "boltbeam.workflow.live_session", "session-contention-fit": "boltbeam.workflow.contention_fit",
+                  "frontier-profile": "boltbeam.workflow.frontier_profile", "trace-diff": "boltbeam.workflow.trace_diff",
+                  "step-predict": "boltbeam.cli.region"}
+_MODULES = (analysis, profile, roofline, workflow, gemm, ncu, selfcheck, doctor, self_update, fetch, speed_up, tui, offload, tune, routing, mods, builds,
             *(importlib.import_module(f"boltbeam.cli.{name}") for name in _OWNER if importlib.util.find_spec(f"boltbeam.cli.{name}")))
 
 # The core group `boltbeam --help` shows first, in the order a reader uses them.
@@ -26,6 +31,13 @@ CORE: tuple[tuple[str, tuple[str, ...]], ...] = (
 )
 
 
+def _present(module:str) -> bool:
+  try:
+    return importlib.util.find_spec(module) is not None
+  except ModuleNotFoundError:   # a parent package absent (tools/ on main)
+    return False
+
+
 class _Recorder:
   """Wraps the subparsers object. It keeps each command's one-line help for the grouped listing,
   and passes it on as the command's own description, so `boltbeam <cmd> --help` still shows it."""
@@ -34,6 +46,8 @@ class _Recorder:
     self.sub, self.help = sub, {}
 
   def add_parser(self, name, **kw):
+    if name in OWNER_COMMANDS and not _present(OWNER_COMMANDS[name]):
+      return argparse.ArgumentParser(prog=name, add_help=False)   # owner tooling absent: the command is not registered
     text = kw.pop("help", None)
     self.help[name] = text or ""
     kw.setdefault("description", text)

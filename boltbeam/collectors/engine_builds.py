@@ -22,12 +22,15 @@ the user set always wins over current (as over PATH and the engine scan); no com
 """
 from __future__ import annotations
 
+from boltbeam.core.canonical import sha256_file as _sha256
+
 import contextlib
 import datetime as _dt
 import json
 import os
 import pathlib
 import re
+import shutil
 from typing import Any, Callable, Iterator
 
 from boltbeam.vocab import SCHEMA_ENGINE_BUILDS as SCHEMA
@@ -180,7 +183,9 @@ def load() -> dict[str, Any]:
 def save(state:dict[str, Any]) -> pathlib.Path:
   path = state_file()
   path.parent.mkdir(parents=True, exist_ok=True)
-  path.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n")
+  tmp = path.with_name(path.name + f".{os.getpid()}.tmp")  # whole or not at all: a reader never sees half a file
+  tmp.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n")
+  os.replace(tmp, path)
   return path
 
 
@@ -259,23 +264,420 @@ def deletable(build:dict[str, Any], root:str | None) -> str | None:
   return None
 
 
-def env_for(build:dict[str, Any] | None, env:dict[str, str] | None = None) -> tuple[dict[str, str], list[str]]:
-  """The env vars that select this build, and those the user already set (theirs win, as over PATH)."""
-  env = os.environ if env is None else env
-  paths = (build or {}).get("paths") or {}
-  return ({k: v for k, v in paths.items() if not env.get(k)}, sorted(k for k in paths if env.get(k)))
-
-
 @contextlib.contextmanager
 def using(build:dict[str, Any] | None) -> Iterator[list[str]]:
-  """Run with this build selected, in this process and the engines it starts; yields the user's overriding vars."""
-  sets, overridden = env_for(build)
+  """An engine with no `select` row (one path var each: vLLM's python, ollama): run with this build's vars set unless
+  the user set them; yields the user's. llama.cpp goes through selected() and pinned() instead."""
+  env, paths = os.environ, (build or {}).get("paths") or {}
+  sets, theirs = {k: v for k, v in paths.items() if not env.get(k)}, sorted(k for k in paths if env.get(k))
   try:
     os.environ.update(sets)
-    yield overridden
+    yield theirs
   finally:
     for k in sets:
       os.environ.pop(k, None)
+
+
+# --- the selected build: one resolver for every command, the run and every launch ------------------------------------
+
+from boltbeam.core.refused import Refused  # noqa: E402
+
+
+class NotSelected(Refused, ValueError):
+  """Two selectors name different builds, a named program is not there, several builds and none named, or the library
+  path holds another build: refused in plain words before anything starts, never substituted."""
+
+
+class Absent(NotSelected):
+  """An engine variable names a program that is not there: that program is absent (find() says None), never another's."""
+
+
+def select_row(engine:str) -> dict[str, Any] | None:
+  """The engine's `select` row (engine_releases.json): its program and source vars, the build mark, its libraries; None
+  for an engine without one (its identity is unknown and it runs as before)."""
+  return (rows().get(engine) or {}).get("select")
+
+
+def _w(key:str, **kw) -> str:
+  from boltbeam.report import plain
+  return plain.words()["builds"][key].format(**kw)
+
+
+def _bin(sel:dict[str, Any], path:str | os.PathLike) -> pathlib.Path:
+  """The folder holding a build's programs: a program's own folder; for a folder, itself, its bin/ or its build/bin/."""
+  p = pathlib.Path(path).expanduser().resolve()
+  if not p.is_dir():
+    return p.parent
+  return next((c for c in (p, p / "bin", p / "build" / "bin") if any((c / n).is_file() for n in sel["programs"].values())), p)
+
+
+def _root(sel:dict[str, Any], bin_:pathlib.Path) -> pathlib.Path:
+  """The build root: the folder holding the mark (CMakeCache.txt) among the programs' folder and its parent; else the
+  parent of a bin/ folder, else the programs' folder."""
+  return next((c for c in (bin_, bin_.parent) if (c / sel["mark"]).is_file()), bin_.parent if bin_.name == "bin" else bin_)
+
+
+def _source(sel:dict[str, Any], root:pathlib.Path) -> pathlib.Path | None:
+  try:
+    text = (root / sel["mark"]).read_text(errors="replace")
+  except OSError:
+    return None
+  m = re.search(sel["source_line"], text, re.M)
+  return pathlib.Path(m.group(1).strip()) / sel["source"]["under"] if m else None
+
+
+NAMED = ("modded", "external", "source_built", "kept")  # named mods, external, reviewed source-built and kept records
+
+
+def source_built_record(engine:str, given:str | None, state:dict[str, Any] | None = None) -> dict[str, Any] | None:
+  """A source-built record by its unambiguous name, root, or actual program; never a guessed parent."""
+  if not given:
+    return None
+  real = os.path.realpath(os.path.expanduser(given))
+  matches = []
+  for record in entry(load() if state is None else state, engine).get("source_built") or []:
+    paths = [record.get("folder"), record.get("root"), *(record.get("paths") or {}).values()]
+    if given in (record.get("key"), record.get("name")) or real in {os.path.realpath(p) for p in paths if p}:
+      matches.append(record)
+  if len(matches) > 1:
+    raise NotSelected(f"ambiguous source-built record for {given}")
+  return matches[0] if matches else None
+
+
+def source_root(engine:str, program:str | os.PathLike) -> pathlib.Path | None:
+  """The source tree a program's build was configured from (the build mark's source line, e.g. CMake's home directory):
+  the tree an engine's source paths are relative to, not role time's `under` folder; None when unread."""
+  sel = select_row(engine)
+  if sel is None:
+    return None
+  src = _source(sel, _root(sel, _bin(sel, program)))
+  if src is None:
+    return None
+  under = pathlib.PurePath(sel["source"]["under"])
+  return pathlib.Path(*src.parts[:len(src.parts) - len(under.parts)]) if src.parts[-len(under.parts):] == under.parts else None
+
+
+def _records(state:dict[str, Any], engine:str) -> list[dict[str, Any]]:
+  e = entry(state, engine)
+  return [b for b in (e.get("current"), e.get("pending"), e.get("previous"), *(e.get("older") or []),
+                      *(b for k in NAMED for b in e.get(k) or [])) if b]
+
+
+def name_of(rec:dict[str, Any]) -> str | None:
+  """A record's name: the one `mods apply --name` or `builds add` gave, else its key, else its version."""
+  return rec.get("name") or rec.get("key") or rec.get("version")
+
+
+def configure(engine:str, root:str | os.PathLike | None) -> dict[str, Any]:
+  """The configure settings that change the code built, read by the engine's adapter (select row configure, configure_files:
+  llama.cpp's CMakeCache.txt lines and the CUDA compiler version cmake found); {"settings": None, "why": ...} when unread."""
+  import glob
+  sel = select_row(engine)
+  if sel is None or not sel.get("configure"):
+    return {"settings": None, "why": f"no configure reader for {engine} (engine_releases.json select configure)"}
+  try:
+    text = (pathlib.Path(root) / sel["mark"]).read_text(errors="replace") if root else ""
+  except OSError:
+    text = ""
+  if not text:
+    return {"settings": None, "why": f"no {sel['mark']} in {root}"}
+  out = {m.group(1): m.group(2) for m in re.finditer(sel["configure"], text, re.M)}
+  for f in sel.get("configure_files") or []:
+    for path in sorted(glob.glob(str(pathlib.Path(root) / f["glob"]))):
+      try:
+        out.update({m.group(1): m.group(2) for m in re.finditer(f["pattern"], pathlib.Path(path).read_text(errors="replace"), re.M)})
+      except OSError:
+        continue
+  return {"settings": dict(sorted(out.items())), "file": str(pathlib.Path(root) / sel["mark"])}
+
+
+def _record_bin(sel:dict[str, Any], rec:dict[str, Any]) -> pathlib.Path | None:
+  paths = rec.get("paths") or {}
+  got = next((paths[v] for v in sel["programs"] if paths.get(v) and os.path.isfile(paths[v])), None) or rec.get("folder")
+  return _bin(sel, got) if got and os.path.exists(got) else None
+
+
+def _library_dirs(sel:dict[str, Any], value:str | None) -> list[pathlib.Path]:
+  """The folders in a library path that hold the engine's libraries."""
+  out = []
+  for d in filter(None, (value or "").split(os.pathsep)):
+    p = pathlib.Path(d).expanduser()
+    try:
+      if p.is_dir() and any(re.match(sel["libraries"], f.name) for f in p.iterdir()):
+        out.append(p.resolve())
+    except OSError:
+      continue
+  return out
+
+
+def library_var(sel:dict[str, Any]) -> str:
+  import sys
+  return sel["library_env"].get(sys.platform, sel["library_env"]["linux"])
+
+
+def retired(engine:str, rec:dict[str, Any] | None) -> dict[str, Any] | None:
+  """The mods index's retirement row (the index BoltBeam ships, data/ie_mods_index.json retired.versions) of the series
+  this build record is, by version or base commit; None when it is not retired."""
+  if not rec:
+    return None
+  try:
+    rows_ = json.loads((TABLE.parent / "ie_mods_index.json").read_text()).get("retired", {}).get("versions") or []
+  except (OSError, ValueError):
+    return None
+  have = [c for c in (rec.get("commit"), rec.get("base_commit")) if c]
+  return next((r for r in rows_ if r.get("engine") == engine and (r.get("version") == rec.get("version")
+               or any(_same(c, (r.get("base") or {}).get("commit")) for c in have))), None)
+
+
+def selected(engine:str, given:str | dict[str, Any] | None = None, env:dict[str, str] | None = None,
+             state:dict[str, Any] | None = None) -> dict[str, Any]:
+  """THE build a command uses, and how it was chosen. Order: --build (given: a program, a folder, a builds.json key or a
+  record); then the engine's program and source env vars (each a choice, as a flag is); then builds.json current; then,
+  only when nothing names a build, PATH and then the engine scan, said as "not chosen" (several there: refused). Every
+  selector must name one build root, else NotSelected names each (current is a default, not a selector: an explicit
+  choice beats it). A library path holding another build's libraries is refused. Programs come from the build's own
+  folder only: one it lacks is None, never looked up elsewhere. An engine with no `select` row: {"unknown": True}."""
+  from boltbeam.collectors import engine_saved
+  sel = select_row(engine)
+  if sel is None:
+    return {"engine": engine, "unknown": True}
+  env = os.environ if env is None else env
+  state = load() if state is None else state
+  named:list[tuple[str, pathlib.Path]] = []   # (selector, programs' folder)
+  if isinstance(given, dict):
+    if (b := _record_bin(sel, given)) is None:
+      raise NotSelected(_w("absent", by="the build record", path=given.get("folder")))
+    named.append((f"the build {name_of(given)}", b))
+  elif given:
+    rec = next((r for r in _records(state, engine) if given in (r.get("name"), r.get("key"), r.get("version"))), None)
+    if rec is not None and (b := _record_bin(sel, rec)) is None:
+      raise NotSelected(_w("absent", by=f"--build {given}", path=rec.get("folder")))
+    if rec is not None:
+      named.append((f"--build {given}", b))
+    elif os.path.exists(os.path.expanduser(given)):
+      named.append((f"--build {given}", _bin(sel, given)))
+    else:
+      raise NotSelected(_w("given_unknown", given=given, engine=engine))
+  for var in sel["programs"]:
+    if env.get(var):
+      if not os.path.isfile(os.path.expanduser(env[var])):
+        raise Absent(_w("absent", by=f"${var}", path=env[var]))
+      named.append((f"${var}", _bin(sel, env[var])))
+  roots = {}
+  for by, b in named:
+    roots.setdefault(_root(sel, b), []).append((by, b))
+  if len(roots) > 1:
+    raise NotSelected(_w("disagree", engine=engine, pairs="; ".join(f"{by} -> {_name(sel, state, engine, r)} ({r})" for r, bys in roots.items() for by, _ in bys)))
+  cur = entry(state, engine).get("current")
+  src_var = sel["source"]["env"]
+  out:dict[str, Any] = {"engine": engine, "current": None}
+  if cur:
+    out["current"] = {"name": name_of(cur), "retired": retired(engine, cur)}
+  if named:
+    out.update(how="chosen", by=[by for by, _ in named], bin=named[0][1])
+  elif cur and (b := _record_bin(sel, cur)) is not None:
+    out.update(how="current", by=["current"], bin=b)
+  else:
+    for how, look in (("path", lambda n, v: shutil.which(n, path=env.get("PATH"))), ("scan", lambda n, v: engine_saved.saved(v))):
+      hits = {}
+      for var, name in sel["programs"].items():
+        if p := look(name, var):
+          b = _bin(sel, p)
+          hits.setdefault(_root(sel, b), b)
+      if len(hits) > 1:
+        raise NotSelected(_w("several", engine=engine, where="PATH" if how == "path" else "the engine scan",
+                             builds=", ".join(map(str, hits))))
+      if hits:
+        out.update(how=how, by=[how], bin=next(iter(hits.values())))
+        break
+    else:  # no build anywhere: a source var alone still names role time's source (region-time --source)
+      out.update(how="source_only", by=[f"${src_var}"], bin=None) if env.get(src_var) else out.update(how="none", by=[], bin=None)
+  b = out.pop("bin")
+  root = _root(sel, b) if b else None
+  out.update(root=str(root) if root else None, bin=str(b) if b else None,
+             name=_name(sel, state, engine, root) if root else None,
+             programs={var: (str(b / n) if b and (b / n).is_file() else None) for var, n in sel["programs"].items()})
+  for var in sel["programs"]:   # a program var names its own file (a wrapper's name may differ): that file is the program
+    if env.get(var) and root:
+      out["programs"][var] = str(pathlib.Path(env[var]).expanduser().absolute())
+  src = _source(sel, root) if root else None
+  out["source"] = str(src) if src and src.is_dir() else None
+  if env.get(src_var):
+    given_src = pathlib.Path(env[src_var]).expanduser().resolve()
+    if out["how"] == "source_only":
+      out["source"] = str(given_src)
+    elif src is None:
+      raise NotSelected(_w("source_unknown", var=src_var, path=env[src_var], name=out["name"], mark=sel["mark"], root=root))
+    elif given_src != src.resolve():
+      raise NotSelected(_w("source_differs", var=src_var, path=env[src_var], name=out["name"], have=src, mark=sel["mark"]))
+  lib = library_var(sel)
+  if b:
+    for d in _library_dirs(sel, env.get(lib)):  # a folder inside the selected build (its bin, an install's lib/) is its own
+      if d != b.resolve() and d != root and root not in d.parents:
+        raise NotSelected(_w("library", var=lib, folder=d, other=_name(sel, state, engine, _root(sel, d)), name=out["name"], bin=b))
+  return out
+
+
+def _name(sel:dict[str, Any], state:dict[str, Any], engine:str, root:pathlib.Path) -> str:
+  """A build's name: its builds.json key or version when a record is this build, else its folder's name."""
+  for rec in _records(state, engine):
+    if (b := _record_bin(sel, rec)) is not None and _root(sel, b) == root:
+      return str(name_of(rec))
+  return root.parent.name if root.name == "build" else root.name
+
+
+def program(engine:str, var:str, given:str | None = None, env:dict[str, str] | None = None) -> str | None:
+  """The selected build's program for this env var, or None when the build has none or a variable names a program
+  that is not there (never another build's)."""
+  try:
+    return (selected(engine, given, env).get("programs") or {}).get(var)
+  except Absent:
+    return None
+
+
+def line(sel:dict[str, Any]) -> str:
+  """The one build line every command prints first."""
+  if sel.get("unknown"):
+    return _w("unknown", engine=sel["engine"])
+  cur = sel.get("current") or {}
+  if sel["how"] == "none":
+    text = _w("none", engine=sel["engine"])
+  elif sel["how"] == "source_only":
+    text = _w("line", name=sel["source"], root=sel["source"], how=_w("source_only", by=", ".join(sel["by"])))
+  else:
+    how = _w("chosen", by=", ".join(sel["by"])) if sel["how"] == "chosen" else _w(sel["how"])
+    text = _w("line", name=sel["name"], root=sel["root"], how=how)
+    if cur and sel["how"] == "chosen" and cur.get("name") != sel["name"]:
+      text += _w("over_current", current=cur["name"])
+  if cur.get("retired"):
+    text += _w("retired", current=cur["name"], date=cur["retired"].get("date"))
+  return text
+
+
+def launch_env(sel:dict[str, Any], env:dict[str, str] | None = None) -> dict[str, str]:
+  """The library path every program of the selected build starts with: its own folder first."""
+  row_ = select_row(sel["engine"])
+  if row_ is None or not sel.get("bin"):
+    return {}
+  env, var = os.environ if env is None else env, library_var(row_)
+  rest = [d for d in (env.get(var) or "").split(os.pathsep) if d and pathlib.Path(d).expanduser().resolve() != pathlib.Path(sel["bin"]).resolve()]
+  return {var: os.pathsep.join([sel["bin"], *rest])}
+
+
+@contextlib.contextmanager
+def pinned(sel:dict[str, Any]) -> Iterator[dict[str, Any]]:
+  """Run with this build pinned, in this process and every engine it starts: each program var set to the build's own
+  program (unset where the build has none, so nothing falls through to PATH), the source var to its source, and its
+  library folder first in the library path. Restored after."""
+  row_ = select_row(sel["engine"])
+  if row_ is None or sel.get("how") in (None, "none", "source_only"):
+    yield sel
+    return
+  want:dict[str, str | None] = {**sel["programs"], row_["source"]["env"]: sel.get("source"), **launch_env(sel)}
+  before = {k: os.environ.get(k) for k in want}
+  try:
+    for k, v in want.items():
+      os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+    yield sel
+  finally:
+    for k, v in before.items():
+      os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+
+
+@contextlib.contextmanager
+def for_command(engine:str, given:str | None = None, say:Callable[[str], None] | None = None) -> Iterator[dict[str, Any]]:
+  """A command's build: selected once, its line said first (stderr unless say), and pinned for everything the command
+  starts. NotSelected (a Refused) before anything runs."""
+  import sys
+  sel = selected(engine, given)
+  (say or (lambda text: print(text, file=sys.stderr)))(line(sel))
+  with pinned(sel):
+    yield sel
+
+
+# --- what a launch ran: the loader's answer, hashed --------------------------------------------------------------------
+
+IDENTITY_FILE = "build.json"
+
+
+
+def loaded(program_path:str, env:dict[str, str]) -> tuple[list[pathlib.Path] | None, str | None]:
+  """The shared libraries the dynamic loader resolves for this program under this env (Linux: ldd, which runs the loader
+  in trace mode, not the program); (None, why) where that is not read."""
+  import subprocess
+  import sys
+  ldd = shutil.which("ldd") or shutil.which("ldd", path="/usr/bin:/bin")
+  if not sys.platform.startswith("linux") or not ldd:
+    return None, f"the loader's resolution is read with ldd on Linux only (here {sys.platform})"
+  try:
+    p = subprocess.run([ldd, program_path], capture_output=True, text=True, timeout=60, env=env)
+  except (OSError, subprocess.SubprocessError) as exc:
+    return None, f"ldd did not run: {exc}"
+  if p.returncode != 0:
+    return None, f"ldd exited {p.returncode}: {(p.stderr or p.stdout).strip()[-200:]}"
+  got = [pathlib.Path(m.group(1)) for m in re.finditer(r"=>\s+(/\S+)\s+\(", p.stdout)]
+  missing = re.findall(r"^\s*(\S+)\s+=>\s+not found", p.stdout, re.M)
+  return got, (f"not found by the loader: {', '.join(missing)}" if missing else None)
+
+
+def identity(sel:dict[str, Any], env:dict[str, str] | None = None) -> dict[str, Any]:
+  """The run identity (RUN/build.json): the selected build, how it was chosen, and for each of its programs what the
+  loader resolves under the launch env, each file with its sha256, split into the build's own files (under its root or
+  its programs' folder) and the environment (system and CUDA libraries: recorded, not judged). The code, not the folder."""
+  import time
+  t0 = time.monotonic()
+  out = {"schema": "boltbeam.build_identity.v1", "engine": sel["engine"]}
+  if sel.get("unknown") or not sel.get("bin"):
+    return {**out, "build": "unknown" if sel.get("unknown") else None, "why": line(sel)}
+  launch = {**(os.environ if env is None else env), **launch_env(sel, env)}
+  mine = [pathlib.Path(sel["root"]).resolve(), pathlib.Path(sel["bin"]).resolve()]
+  files:dict[str, dict[str, Any]] = {}
+  build, envd, notes = {}, {}, {}
+  for var, prog in sel["programs"].items():
+    if not prog:
+      continue
+    libs, why = loaded(prog, launch)
+    if why:
+      notes[pathlib.Path(prog).name] = why
+    for f in [pathlib.Path(prog), *(libs or [])]:
+      real = f.resolve()
+      if str(real) in files or not real.is_file():
+        continue
+      files[str(real)] = rec = {"path": str(f), "real_path": str(real), "bytes": real.stat().st_size, "sha256": _sha256(real)}
+      (build if any(d == real.parent or d in real.parents for d in mine) else envd)[str(real)] = rec
+  src = None
+  if sel.get("source") and pathlib.Path(sel["source"]).is_dir():
+    import hashlib
+    h = hashlib.sha256()
+    for f in sorted(p for p in pathlib.Path(sel["source"]).rglob("*") if p.is_file()):
+      h.update(f"{f.relative_to(sel['source'])}\0{_sha256(f)}\n".encode())
+    src = {"dir": sel["source"], "sha256": h.hexdigest()}
+  return {**out, "build": sel["name"], "root": sel["root"], "how": sel["how"], "by": sel["by"], "line": line(sel),
+          "library_path": launch_env(sel, env), "files": {"build": list(build.values()), "environment": list(envd.values())},
+          "source": src, "notes": notes, "hash_seconds": round(time.monotonic() - t0, 3)}
+
+
+def runpath_leaks(engine:str, roots:list[str]) -> list[str]:
+  """Each of these builds' programs and libraries whose own library search path (RUNPATH/RPATH, read with readelf)
+  names a folder of engine libraries outside its build: started without a library path, it loads that folder's."""
+  import subprocess
+  sel = select_row(engine)
+  if sel is None or not shutil.which("readelf"):
+    return []
+  out = []
+  for r in dict.fromkeys(roots):
+    b = _bin(sel, r)
+    root = _root(sel, b)
+    for f in sorted(b.iterdir()) if b.is_dir() else []:
+      if not f.is_file() or f.is_symlink() or not (f.name in sel["programs"].values() or re.match(sel["libraries"], f.name)):
+        continue
+      p = subprocess.run(["readelf", "-d", str(f)], capture_output=True, text=True, timeout=30)
+      for m in re.finditer(r"\((?:RUNPATH|RPATH)\).*\[(.*)\]", p.stdout):
+        for d in m.group(1).replace("$ORIGIN", str(f.parent)).split(":"):
+          dp = pathlib.Path(d).resolve() if d else None
+          if dp and dp != root and root not in dp.parents and dp != b and _library_dirs(sel, str(dp)):
+            out.append(_w("runpath", file=f, folder=dp, root=root))
+  return out
 
 
 # --- what a run says ------------------------------------------------------------------------------------------------

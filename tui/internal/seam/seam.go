@@ -127,9 +127,24 @@ func (c Client) decode(v any, ok []int, module string, args ...string) ([]byte, 
 	return raw, code, nil
 }
 
+func readJSON[T any](c Client, module string, args ...string) (*T, []byte, error) {
+	var value T
+	raw, _, err := c.decode(&value, nil, module, args...)
+	return &value, raw, err
+}
+
+func readValue[T any](c Client, module string, args ...string) (*T, error) {
+	value, _, err := readJSON[T](c, module, args...)
+	return value, err
+}
+
+func validRunFolder(id string) bool {
+	return id != "" && id == filepath.Base(id) && !strings.HasPrefix(id, ".")
+}
+
 // RunDir resolves a run id inside the runs folder and refuses path tricks.
 func (c Client) RunDir(id string) (string, error) {
-	if id == "" || id != filepath.Base(id) || strings.HasPrefix(id, ".") {
+	if !validRunFolder(id) {
 		return "", fmt.Errorf("run id must be a folder name under the runs folder: %q", id)
 	}
 	return filepath.Join(c.work(), id), nil
@@ -143,6 +158,13 @@ func (c Client) Places() []Place {
 		saved = filepath.Join(c.Root, "saved")
 	}
 	return []Place{{"runs", c.Root}, {"work", filepath.Join(c.Root, ".work")}, {"saved", saved}}
+}
+
+func (c Client) factsArgs(args []string) []string {
+	for _, place := range c.Places() {
+		args = append(args, "--facts-root", place.Dir)
+	}
+	return args
 }
 
 // Place is one folder runs live in, and what it is called in `runs`: runs, work or saved.
@@ -171,46 +193,34 @@ func (c Client) FindRun(id string) (string, error) {
 }
 
 func (c Client) Targets() (*Targets, []byte, error) {
-	var t Targets
-	raw, _, err := c.decode(&t, nil, "boltbeam.workflow.screen", "targets")
-	return &t, raw, err
+	return readJSON[Targets](c, "boltbeam.workflow.screen", "targets")
 }
 
 // Chips is every chip in Setup's groups, with this machine's own (workflow/chips.py).
 func (c Client) Chips() (*Targets, []byte, error) {
-	var t Targets
 	args := []string{"chips"}
-	for _, p := range c.Places() { // the runs the ceiling reads this machine's measured read from: one number
-		args = append(args, "--facts-root", p.Dir)
-	}
-	raw, _, err := c.decode(&t, nil, "boltbeam.workflow.screen", args...)
-	return &t, raw, err
+	args = c.factsArgs(args)
+	return readJSON[Targets](c, "boltbeam.workflow.screen", args...)
 }
 
 // Autoscan uses the profile that fits this machine's GPU, or measures and saves a new one; remeasure refreshes a
 // profile made here.
 func (c Client) Autoscan(remeasure bool) (*ChipScan, []byte, error) {
-	var s ChipScan
 	args := []string{"autoscan"}
 	if remeasure {
 		args = append(args, "--remeasure")
 	}
-	raw, _, err := c.decode(&s, nil, "boltbeam.workflow.screen", args...)
-	return &s, raw, err
+	return readJSON[ChipScan](c, "boltbeam.workflow.screen", args...)
 }
 
 // Detect is the chip this machine is, as autoscan's GPU probe reads it; TargetID is nil when no probe answered.
 func (c Client) Detect() (*Detected, error) {
-	var d Detected
-	_, _, err := c.decode(&d, nil, "boltbeam.workflow.screen", "detect")
-	return &d, err
+	return readValue[Detected](c, "boltbeam.workflow.screen", "detect")
 }
 
 // Inspect is `boltbeam inspect MODEL`: the model profile, read without a GPU.
 func (c Client) Inspect(model string) (*Profile, []byte, error) {
-	var p Profile
-	raw, _, err := c.decode(&p, nil, "boltbeam.cli", "inspect", model)
-	return &p, raw, err
+	return readJSON[Profile](c, "boltbeam.cli", "inspect", model)
 }
 
 // DoctorRaw is `boltbeam doctor --json` as Python printed it, for agent mode.
@@ -222,43 +232,33 @@ func (c Client) DoctorRaw() ([]byte, error) {
 // Doctor is `boltbeam doctor --json`: what this machine has for BoltBeam, one row per check, each gap with its fix.
 // It reads the GPU and scans for engines (saving what it finds, as the engine scan does); nothing is measured.
 func (c Client) Doctor() (*Doctor, error) {
-	var d Doctor
-	_, _, err := c.decode(&d, nil, "boltbeam.cli", "doctor", "--json")
-	return &d, err
+	return readValue[Doctor](c, "boltbeam.cli", "doctor", "--json")
 }
 
 // Ceiling is the model's speed limit on the chip. here says the chip is this machine's: then the newest machine
 // facts in the run folders set the memory speed (measured on this GPU), so the limit is the one runs compare with.
 func (c Client) Ceiling(model, target string, context int, here bool) (*Ceiling, []byte, error) {
-	var ce Ceiling
 	args := []string{"ceiling", model, "--target", target}
 	if context > 0 {
 		args = append(args, "--context", strconv.Itoa(context))
 	}
 	if here {
-		for _, p := range c.Places() {
-			args = append(args, "--facts-root", p.Dir)
-		}
+		args = c.factsArgs(args)
 	}
-	raw, _, err := c.decode(&ce, nil, "boltbeam.workflow.screen", args...)
-	return &ce, raw, err
+	return readJSON[Ceiling](c, "boltbeam.workflow.screen", args...)
 }
 
 // Ceilings is the model's limit on every registered chip: read-only what-if facts for step 3.
 func (c Client) Ceilings(model string) (*Ceilings, error) {
-	var ce Ceilings
-	_, _, err := c.decode(&ce, nil, "boltbeam.workflow.screen", "ceilings", model)
-	return &ce, err
+	return readValue[Ceilings](c, "boltbeam.workflow.screen", "ceilings", model)
 }
 
 func (c Client) List() (*Runs, []byte, error) {
-	var r Runs
 	args := []string{"runs", "--root", c.work()}
 	if c.Work == "" { // an agent: every run, wherever it lives, each marked runs, work or saved
 		args = append(args, "--all", "--saved", c.Places()[2].Dir)
 	}
-	raw, _, err := c.decode(&r, nil, "boltbeam.workflow.screen", args...)
-	return &r, raw, err
+	return readJSON[Runs](c, "boltbeam.workflow.screen", args...)
 }
 
 func (c Client) Show(id string) (*Run, []byte, error) {
@@ -266,9 +266,7 @@ func (c Client) Show(id string) (*Run, []byte, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	var r Run
-	raw, _, err := c.decode(&r, nil, "boltbeam.workflow.screen", "run", "--run", dir)
-	return &r, raw, err
+	return readJSON[Run](c, "boltbeam.workflow.screen", "run", "--run", dir)
 }
 
 // Delete removes one run folder through the seam; Python refuses anything that is not a run under the root.
@@ -287,21 +285,17 @@ func (c Client) Save(id string) (*SavedRun, []byte, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	var s SavedRun
-	raw, _, err := c.decode(&s, nil, "boltbeam.workflow.screen", "save", "--run", dir, "--to", c.Saved)
-	return &s, raw, err
+	return readJSON[SavedRun](c, "boltbeam.workflow.screen", "save", "--run", dir, "--to", c.Saved)
 }
 
 // SavedRuns lists the saved runs, newest first.
 func (c Client) SavedRuns() (*Saved, []byte, error) {
-	var s Saved
-	raw, _, err := c.decode(&s, nil, "boltbeam.workflow.screen", "saved", "--root", c.Saved)
-	return &s, raw, err
+	return readJSON[Saved](c, "boltbeam.workflow.screen", "saved", "--root", c.Saved)
 }
 
 // DeleteSaved removes one saved run; Python refuses anything that is not a run directly in the saved folder.
 func (c Client) DeleteSaved(id string) ([]byte, error) {
-	if id == "" || id != filepath.Base(id) || strings.HasPrefix(id, ".") {
+	if !validRunFolder(id) {
 		return nil, fmt.Errorf("saved run id must be a folder name: %q", id)
 	}
 	raw, _, err := c.call("boltbeam.workflow.screen", nil, "delete", "--run", filepath.Join(c.Saved, id), "--root", c.Saved)
@@ -310,9 +304,7 @@ func (c Client) DeleteSaved(id string) ([]byte, error) {
 
 // ShowSaved reads a saved run the way Show reads a run in the work area.
 func (c Client) ShowSaved(id string) (*Run, error) {
-	var r Run
-	_, _, err := c.decode(&r, nil, "boltbeam.workflow.screen", "run", "--run", filepath.Join(c.Saved, id))
-	return &r, err
+	return readValue[Run](c, "boltbeam.workflow.screen", "run", "--run", filepath.Join(c.Saved, id))
 }
 
 // CleanWork removes temporary runs started before the session began, keeping the ones named.
@@ -343,9 +335,7 @@ func (c Client) Emit(id string) (*Emitted, []byte, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	var e Emitted
-	raw, _, err := c.decode(&e, nil, "boltbeam.workflow.screen", "emit", "--run", dir)
-	return &e, raw, err
+	return readJSON[Emitted](c, "boltbeam.workflow.screen", "emit", "--run", dir)
 }
 
 // Compared is `screen head-to-head`: the two runs side by side (Head), and their parts when both are of one model, as
@@ -384,7 +374,7 @@ type HeadToHeadRow struct {
 // CompareSaved sets two saved runs head to head; Python picks how their parts compare, if they do.
 func (c Client) CompareSaved(first, second string) (*Compared, error) {
 	for _, id := range []string{first, second} {
-		if id == "" || id != filepath.Base(id) || strings.HasPrefix(id, ".") {
+		if !validRunFolder(id) {
 			return nil, fmt.Errorf("saved run id must be a folder name: %q", id)
 		}
 	}
@@ -396,19 +386,15 @@ func (c Client) CompareSaved(first, second string) (*Compared, error) {
 			break
 		}
 	}
-	var out Compared
-	_, _, err := c.decode(&out, nil, "boltbeam.workflow.screen", args...)
-	return &out, err
+	return readValue[Compared](c, "boltbeam.workflow.screen", args...)
 }
 
 // EmitSaved writes the gameplan of a saved run, the way ShowSaved reads one.
 func (c Client) EmitSaved(id string) (*Emitted, []byte, error) {
-	if id == "" || id != filepath.Base(id) || strings.HasPrefix(id, ".") {
+	if !validRunFolder(id) {
 		return nil, nil, fmt.Errorf("saved run id must be a folder name: %q", id)
 	}
-	var e Emitted
-	raw, _, err := c.decode(&e, nil, "boltbeam.workflow.screen", "emit", "--run", filepath.Join(c.Saved, id))
-	return &e, raw, err
+	return readJSON[Emitted](c, "boltbeam.workflow.screen", "emit", "--run", filepath.Join(c.Saved, id))
 }
 
 // Pipeline is what `start` runs: the seam's own pipeline command, which runs the stages in order and prints a
@@ -466,10 +452,7 @@ func (c Client) MtpArgv(model, target, engine, build, out string, ks []int, cont
 	if context != nil {
 		argv = append(argv, "--context", strconv.Itoa(*context))
 	}
-	for _, pl := range c.Places() {
-		argv = append(argv, "--facts-root", pl.Dir)
-	}
-	return argv
+	return c.factsArgs(argv)
 }
 
 // CompareReady asks Python whether this machine can compare kernels per role for the run.
@@ -478,9 +461,7 @@ func (c Client) CompareReady(id string) (*CompareReady, error) {
 	if err != nil {
 		return nil, err
 	}
-	var r CompareReady
-	_, _, err = c.decode(&r, nil, "boltbeam.workflow.screen", "compare-ready", "--run", dir)
-	return &r, err
+	return readValue[CompareReady](c, "boltbeam.workflow.screen", "compare-ready", "--run", dir)
 }
 
 // CompareArgv is what the step 5 action starts: the seam's compare command, one line per role.
@@ -500,13 +481,11 @@ func (c Client) RoleTimeArgv(runDir, provider string) []string {
 // Engines reuses saved discovery when cached is true, otherwise scans; Providers then sees the saved
 // paths with no env vars set. The scan reads folders and asks discovered venv interpreters for module specs; no GPU or network.
 func (c Client) Engines(cached bool) (*Engines, []byte, error) {
-	var e Engines
 	args := []string{"engines"}
 	if cached {
 		args = append(args, "--cached")
 	}
-	raw, _, err := c.decode(&e, nil, "boltbeam.workflow.screen", args...)
-	return &e, raw, err
+	return readJSON[Engines](c, "boltbeam.workflow.screen", args...)
 }
 
 // EngineRows is `screen engines` with these flags, one row per engine: --latest is each engine's build against
@@ -539,43 +518,31 @@ func (c Client) ReplayChoices() (*ReplayChoices, error) {
 // Recommend is the recommended setup for the model on this chip and engine, from the newest machine facts in the run
 // folders; check also starts the engine once (a minute or two) and caches its overhead there.
 func (c Client) Recommend(model, target, engine string, check bool, extra ...string) (*Recommend, error) {
-	var r Recommend
 	args := append([]string{"recommend", model, "--target", target, "--engine", engine}, extra...)
-	for _, pl := range c.Places() {
-		args = append(args, "--facts-root", pl.Dir)
-	}
+	args = c.factsArgs(args)
 	if check {
 		args = append(args, "--check")
 	}
-	_, _, err := c.decode(&r, nil, "boltbeam.workflow.screen", args...)
-	return &r, err
+	return readValue[Recommend](c, "boltbeam.workflow.screen", args...)
 }
 
 // Offload is the offload page for the model on this chip and engine, from the newest machine facts in the run
 // folders. The first call on a machine measures the GPU's copy rate, so it can take a couple of seconds.
 func (c Client) Offload(model, target, engine string, extra ...string) (*Offload, error) {
-	var o Offload
 	args := append([]string{"offload", model, "--target", target, "--engine", engine}, extra...)
-	for _, pl := range c.Places() {
-		args = append(args, "--facts-root", pl.Dir)
-	}
-	_, _, err := c.decode(&o, nil, "boltbeam.workflow.screen", args...)
-	return &o, err
+	args = c.factsArgs(args)
+	return readValue[Offload](c, "boltbeam.workflow.screen", args...)
 }
 
 // Providers lists the runtimes that can measure the target on this machine. With a model, each layout of a multi-GPU
 // machine carries its predicted decode limit, from the newest machine facts in the run folders.
 func (c Client) Providers(target, model string) (*Providers, error) {
-	var p Providers
 	args := []string{"providers", "--target", target}
 	if model != "" {
 		args = append(args, model)
-		for _, pl := range c.Places() {
-			args = append(args, "--facts-root", pl.Dir)
-		}
+		args = c.factsArgs(args)
 	}
-	_, _, err := c.decode(&p, nil, "boltbeam.workflow.screen", args...)
-	return &p, err
+	return readValue[Providers](c, "boltbeam.workflow.screen", args...)
 }
 
 // CompareProgress reads the compare command's own lines: "compare roles: N", "role ROLE QUANT: search|ab",
@@ -603,11 +570,7 @@ func ReadCompare(lines []string) CompareProgress {
 			p.Now, p.Doing = "every role", "time"
 		} else if line == "role-time: done" {
 			p.Now, p.Doing = "", ""
-		} else if rest, ok := strings.CutPrefix(line, "role "); ok {
-			key, event, ok := strings.Cut(rest, ": ")
-			if !ok {
-				continue
-			}
+		} else if key, event, ok := logEvent(line, "role "); ok {
 			if status, done := strings.CutPrefix(event, "done "); done {
 				p.Done[key], p.Now, p.Doing = status, "", ""
 				continue
@@ -634,16 +597,19 @@ func NextName(runs *Runs, prefix string) string {
 	}
 }
 
+func logEvent(line, prefix string) (key, event string, ok bool) {
+	if rest, matches := strings.CutPrefix(line, prefix); matches {
+		return strings.Cut(rest, ": ")
+	}
+	return "", "", false
+}
+
 // StageEvents reads the pipeline's own lines ("stage load: start", "stage load: done", "stage load: failed: …")
 // out of a log tail and returns the last state seen per stage key.
 func StageEvents(lines []string) map[string]string {
 	state := map[string]string{}
 	for _, line := range lines {
-		rest, ok := strings.CutPrefix(line, "stage ")
-		if !ok {
-			continue
-		}
-		key, event, ok := strings.Cut(rest, ": ")
+		key, event, ok := logEvent(line, "stage ")
 		if !ok {
 			continue
 		}
@@ -749,11 +715,7 @@ func ReadProgress(lines []string) Progress {
 			}
 			continue
 		}
-		rest, ok := strings.CutPrefix(line, "stage ")
-		if !ok {
-			continue
-		}
-		key, event, ok := strings.Cut(rest, ": ")
+		key, event, ok := logEvent(line, "stage ")
 		if !ok {
 			continue
 		}
@@ -869,11 +831,7 @@ func (p Progress) Left(inStage float64) (seconds float64, ok bool) {
 func (p Progress) DoneStages() []string {
 	out := []string{}
 	for _, line := range p.Lines {
-		rest, ok := strings.CutPrefix(line, "stage ")
-		if !ok {
-			continue
-		}
-		if key, event, ok := strings.Cut(rest, ": "); ok && event == "done" && !slices.Contains(out, key) {
+		if key, event, ok := logEvent(line, "stage "); ok && event == "done" && !slices.Contains(out, key) {
 			out = append(out, key)
 		}
 	}

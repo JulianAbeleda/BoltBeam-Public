@@ -160,6 +160,23 @@ def attention_layers(tensors, layers:int | None) -> int | None:
   return len(blocks) if blocks and layers and len(blocks) < layers else None
 
 
+def one_value(v:Any) -> Any:
+  """A per-layer header list (head_count_kv: [8, 8, ...]) as its one value when every entry is equal; None otherwise (a 0-filled hybrid list too: no KV size, not a guessed one)."""
+  return v if not isinstance(v, (list, tuple)) else v[0] if v and len(set(v)) == 1 else None
+
+
+def kv_slots(kv:dict[str, Any], arch:str | None, tensors, layers:int | None) -> dict[str, Any]:
+  """The KV slots a forward writes when the header has attention.sliding_window_pattern (a flag a layer, true: windowed) or loop.start/end/count (blocks [start, end) run count
+  times, a KV each visit): kv_growing_slots (the attending layers' visits that grow with the context), kv_window_slots and sliding_window. {} when it has neither."""
+  pattern, (start, end, count) = kv.get(f"{arch}.attention.sliding_window_pattern"), (kv.get(f"{arch}.loop.{k}") for k in ("start", "end", "count"))
+  pattern, looped = pattern if isinstance(pattern, (list, tuple)) else (), None not in (start, end, count)
+  if not (pattern or looped) or not layers: return {}
+  attends = {i for n, *_ in tensors if n.startswith("blk.") and ".attn_k." in n and (i := int(n.split(".")[1])) < layers} or set(range(layers))
+  visit = {i: (int(count) if looped and start <= i < end else 1, i < len(pattern) and bool(pattern[i])) for i in attends}
+  win = sum(n for n, w in visit.values() if w)
+  return {"kv_growing_slots": sum(n for n, w in visit.values() if not w), "kv_window_slots": win, **({"sliding_window": kv.get(f"{arch}.attention.sliding_window")} if win else {})}
+
+
 def declared_context(kv:dict[str, Any], arch:str | None) -> dict[str, Any] | None:
   """The context the model declares: `<arch>.context_length`, extended by a rope scaling it declares (factor x the
   original context). {"length", "source", "scaling"}; None when the file declares none."""
@@ -185,8 +202,8 @@ def profile_from_gguf(path:str | pathlib.Path, model_id:str | None=None) -> Mode
   hidden = kv.get(f"{arch}.embedding_length") if arch else None
   ffn = kv.get(f"{arch}.feed_forward_length") if arch else None
   layers = kv.get(f"{arch}.block_count") - len(drafts) if arch and kv.get(f"{arch}.block_count") else None
-  head_count = kv.get(f"{arch}.attention.head_count") if arch else None
-  head_count_kv = kv.get(f"{arch}.attention.head_count_kv") if arch else None
+  head_count = one_value(kv.get(f"{arch}.attention.head_count")) if arch else None  # a list a layer: one value, or None
+  head_count_kv = one_value(kv.get(f"{arch}.attention.head_count_kv")) if arch else None
   head_dim = kv.get(f"{arch}.attention.key_length") if arch else None
   if head_dim is None and hidden and head_count:
     head_dim = hidden // head_count
@@ -250,6 +267,7 @@ def profile_from_gguf(path:str | pathlib.Path, model_id:str | None=None) -> Mode
       "head_dim": head_dim,
       "value_dim": value_dim if value_dim != head_dim else None,
       "layer_count": attention_layers(tensors, layers),
+      **kv_slots(kv, arch, tensors, layers),
     }.items() if v is not None},
     "context": declared_context(kv, arch),
     # a recurrent block's fixed state (Mamba2, Gated DeltaNet): its shape and the layers that hold it
@@ -260,3 +278,27 @@ def profile_from_gguf(path:str | pathlib.Path, model_id:str | None=None) -> Mode
   return ModelProfile(model_id=model_id or model_name(p), source=str(p), architecture=arch, hidden_size=hidden,
                       ffn_size=ffn, vocab_size=vocab, layer_count=layers, roles=roles, metadata=metadata,
                       architecture_class=architecture_class)
+
+
+def header_of(model:str) -> dict[str, Any]:
+  """A model file for the layout table (search/region_space.layout_table): kv (every header key), header (all but the
+  tokenizer's), architecture, name, tensors (name, ne, format name, bytes: the format's block, data/formats.json), the
+  model's files, sha256 of the first file's header bytes."""
+  from boltbeam.core.canonical import sha256_hex
+  from boltbeam.core.refused import Refused
+  p = pathlib.Path(model).expanduser()
+  if not p.is_file():
+    raise Refused(f"{model}: no such model file")
+  kv, tensors, _ = read_gguf_split(p)
+  _, _, start = read_gguf_layout(p)
+  with p.open("rb") as f:
+    head = f.read(start)
+  files = [str(s) for s in _shards(p, int(kv.get("split.count") or 1))]
+  def one(n:str, d:tuple, t:int) -> tuple[str, list[int], str, int]:
+    r = formats.require(("ggml", t), f"the model's tensor {n}")
+    per, size = r["block"]
+    if d and d[0] % per:
+      raise Refused(f"tensor {n}: ne0 {d[0]} is not a whole number of {per}-value blocks of {r['name']}")
+    return n, list(d), r["name"], math.prod(d) // per * size
+  return {"kv": kv, "header": {k: v for k, v in kv.items() if not k.startswith("tokenizer.")}, "architecture": kv.get("general.architecture"),
+          "name": kv.get("general.name"), "tensors": [one(n, d, t) for n, d, t, _ in tensors], "files": files, "sha256": sha256_hex(head)}

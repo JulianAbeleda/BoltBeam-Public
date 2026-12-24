@@ -26,76 +26,77 @@ func roleRows(roles []seam.CeilingRole) string {
 // word is the most useful column, so when the page is narrow the share bar goes first, then IDEAL; only when the
 // table still does not fit do the time per call and the reason move to a second table, so no row is cut.
 func roleTable(roles []seam.RoleLoss, notAttributed *float64, width int) string {
+	rows := roleLossRows(roles)
+	full, hasSearch := rows, searched(roles)
+	var other []string
+	if notAttributed != nil {
+		other = []string{"not attributed", "", "", fmt.Sprintf("%.2f", *notAttributed), "", "", "", "", "", "", ""}
+		full = append(full, other)
+	}
+	if !hasSearch {
+		full = omitColumns(full, []string{"BEST FOUND", "VERDICT"})
+	}
 	for _, drop := range [][]string{nil, {"SHARE OF LOSS"}, {"SHARE OF LOSS", "IDEAL ms"}} {
-		if t := roleTableWithout(roles, notAttributed, drop); maxWidth(t) <= width {
+		if t := table(omitColumns(full, drop)); maxWidth(t) <= width {
 			return t
 		}
 	}
-	return roleTableNarrow(roles, notAttributed)
+	return roleTableNarrow(rows, other, hasSearch)
 }
 
-// roleTableWithout is the full table without the named columns.
-func roleTableWithout(roles []seam.RoleLoss, notAttributed *float64, drop []string) string {
+func tableColumns(rows [][]string, keep func(string) bool) [][]string {
+	columns := []int{}
+	for i, name := range rows[0] {
+		if keep(name) {
+			columns = append(columns, i)
+		}
+	}
+	out := make([][]string, len(rows))
+	for r, row := range rows {
+		for _, i := range columns {
+			if i < len(row) {
+				out[r] = append(out[r], row[i])
+			}
+		}
+	}
+	return out
+}
+
+func omitColumns(rows [][]string, drop []string) [][]string {
+	return tableColumns(rows, func(name string) bool { return !slices.Contains(drop, name) })
+}
+
+func formatMeasured(value *float64, format string) string {
+	if value == nil {
+		return ""
+	}
+	return fmt.Sprintf(format, *value)
+}
+
+func roleLossRows(roles []seam.RoleLoss) [][]string {
 	rows := [][]string{{"ROLE", "QUANT", "IDEAL ms", "ACTUAL ms", "LOST ms", "SHARE OF LOSS", "% PEAK", "µs/CALL", "WHY", "BEST FOUND", "VERDICT"}}
 	for _, r := range roles {
-		pct, us := "", ""
-		if r.PctPeak != nil {
-			pct = fmt.Sprintf("%.1f%%", *r.PctPeak)
-		}
-		if r.UsPerCall != nil {
-			us = fmt.Sprintf("%.1f", *r.UsPerCall)
-		}
+		pct, us := formatMeasured(r.PctPeak, "%.1f%%"), formatMeasured(r.UsPerCall, "%.1f")
 		best, verdict := found(r)
 		rows = append(rows, []string{roleWord(r.Role), r.Quant, fmt.Sprintf("%.2f", r.IdealMs),
 			fmt.Sprintf("%.2f", r.ActualMs), fmt.Sprintf("%.2f", r.LostMs), bar(r.Share, 5) + fmt.Sprintf(" %.0f%%", r.Share*100), pct, us, r.Reason, best, verdict})
 	}
-	if notAttributed != nil {
-		rows = append(rows, []string{"not attributed", "", "", fmt.Sprintf("%.2f", *notAttributed), "", "", "", "", "", "", ""})
-	}
-	if !searched(roles) {
-		drop = append(drop, "BEST FOUND", "VERDICT")
-	}
-	keep := []int{}
-	for i, h := range rows[0] {
-		if !slices.Contains(drop, h) {
-			keep = append(keep, i)
-		}
-	}
-	for j, row := range rows {
-		cut := []string{}
-		for _, i := range keep {
-			cut = append(cut, row[i])
-		}
-		rows[j] = cut
-	}
-	return table(rows)
+	return rows
 }
 
-func roleTableNarrow(roles []seam.RoleLoss, notAttributed *float64) string {
-	main := [][]string{{"ROLE", "QUANT", "IDEAL", "ACTUAL", "LOST", "% PEAK"}}
-	why := [][]string{{"ROLE", "QUANT", "µs/CALL", "WHY"}}
-	search := [][]string{{"ROLE", "QUANT", "BEST FOUND", "VERDICT"}}
-	for _, r := range roles {
-		pct, us := "", ""
-		if r.PctPeak != nil {
-			pct = fmt.Sprintf("%.1f%%", *r.PctPeak)
-		}
-		if r.UsPerCall != nil {
-			us = fmt.Sprintf("%.1f", *r.UsPerCall)
-		}
-		name := roleWord(r.Role)
-		main = append(main, []string{name, r.Quant, fmt.Sprintf("%.2f", r.IdealMs), fmt.Sprintf("%.2f", r.ActualMs),
-			fmt.Sprintf("%.2f", r.LostMs), pct})
-		why = append(why, []string{name, r.Quant, us, r.Reason})
-		best, verdict := found(r)
-		search = append(search, []string{name, r.Quant, best, verdict})
+func chooseColumns(rows [][]string, names ...string) [][]string {
+	return tableColumns(rows, func(name string) bool { return slices.Contains(names, name) })
+}
+
+func roleTableNarrow(rows [][]string, other []string, hasSearch bool) string {
+	main := chooseColumns(rows, "ROLE", "QUANT", "IDEAL ms", "ACTUAL ms", "LOST ms", "% PEAK")
+	main[0] = []string{"ROLE", "QUANT", "IDEAL", "ACTUAL", "LOST", "% PEAK"}
+	if other != nil {
+		main = append(main, []string{other[0], "", "", other[3], "", ""})
 	}
-	if notAttributed != nil {
-		main = append(main, []string{"not attributed", "", "", fmt.Sprintf("%.2f", *notAttributed), "", ""})
-	}
-	out := table(main) + "\n" + table(why)
-	if searched(roles) {
-		out += "\n" + table(search)
+	out := table(main) + "\n" + table(chooseColumns(rows, "ROLE", "QUANT", "µs/CALL", "WHY"))
+	if hasSearch {
+		out += "\n" + table(chooseColumns(rows, "ROLE", "QUANT", "BEST FOUND", "VERDICT"))
 	}
 	return out
 }
@@ -152,22 +153,7 @@ func whereTable(w *seam.Where, drop []string, width int) string {
 		rows = append(rows, w.BaselineCells)
 	}
 	rows = append(rows, w.SumCells)
-	keep := []int{}
-	for i, h := range rows[0] {
-		if !slices.Contains(drop, h) {
-			keep = append(keep, i)
-		}
-	}
-	for j, row := range rows {
-		cut := []string{}
-		for _, i := range keep {
-			if i < len(row) {
-				cut = append(cut, row[i])
-			}
-		}
-		rows[j] = cut
-	}
-	return rooflineGrid(rows, len(w.BaselineCells) > 0, width)
+	return rooflineGrid(omitColumns(rows, drop), len(w.BaselineCells) > 0, width)
 }
 
 // rooflineGrid reserves numeric columns, wraps headers and centers values inside a bordered table.
@@ -283,39 +269,20 @@ func isoRoleTable(roles []seam.RoleLoss, lessFloor bool, width int) string {
 	if lessFloor {
 		head = []string{"ROLE", "QUANT", "BYTES/CALL", "µs/CALL MEASURED", "LESS FLOOR", "GB/s", "% PEAK", "IDEAL", "EST. ms IN TOKEN", "EST. LOST", "WHY"}
 	}
-	f := func(v *float64, format string) string {
-		if v == nil {
-			return ""
-		}
-		return fmt.Sprintf(format, *v)
-	}
 	all := [][]string{head}
 	for _, r := range roles {
-		row := []string{roleWord(r.Role), r.Quant, f(r.MbPerCall, "%.1f MB"), f(r.UsPerCall, "%.1f")}
+		row := []string{roleWord(r.Role), r.Quant, formatMeasured(r.MbPerCall, "%.1f MB"), formatMeasured(r.UsPerCall, "%.1f")}
 		if lessFloor {
-			row = append(row, f(r.UsPerCallLessFloor, "%.1f"))
+			row = append(row, formatMeasured(r.UsPerCallLessFloor, "%.1f"))
 		}
-		all = append(all, append(row, f(r.Gbs, "%.1f"), f(r.PctPeak, "%.1f%%"), fmt.Sprintf("%.2f", r.IdealMs), f(r.EstMs, "%.2f"),
-			f(r.EstLostMs, "%.2f"), r.Reason))
+		all = append(all, append(row, formatMeasured(r.Gbs, "%.1f"), formatMeasured(r.PctPeak, "%.1f%%"), fmt.Sprintf("%.2f", r.IdealMs), formatMeasured(r.EstMs, "%.2f"),
+			formatMeasured(r.EstLostMs, "%.2f"), r.Reason))
 	}
 	only := func(keep ...string) string {
-		rows := [][]string{}
-		for _, row := range all {
-			cut := []string{}
-			for i, h := range head {
-				if slices.Contains(keep, h) {
-					cut = append(cut, row[i])
-				}
-			}
-			rows = append(rows, cut)
-		}
-		return table(rows)
-	}
-	without := func(drop ...string) []string {
-		return slices.DeleteFunc(slices.Clone(head), func(h string) bool { return slices.Contains(drop, h) })
+		return table(chooseColumns(all, keep...))
 	}
 	for _, drop := range [][]string{nil, {"BYTES/CALL"}, {"BYTES/CALL", "IDEAL"}} {
-		if t := only(without(drop...)...); maxWidth(t) <= width {
+		if t := table(omitColumns(all, drop)); maxWidth(t) <= width {
 			return t
 		}
 	}

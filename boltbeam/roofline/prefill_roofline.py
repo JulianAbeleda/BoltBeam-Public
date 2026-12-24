@@ -5,26 +5,11 @@ from typing import Any
 from boltbeam import formats
 from boltbeam.math.roofline import effective_gbs, floor_us
 from boltbeam.target.targets import need_peak_gbs
-from boltbeam.trace.substrate_compare import _context, _whole
-
-
-def _f(value:Any) -> float | None:
-  try:
-    return None if value is None else float(value)
-  except (TypeError, ValueError):
-    return None
+from boltbeam.trace.substrate_compare import _context, _eff_gbs, _f, _fmt, _resource_text, _whole
 
 
 def _kernel_rows(trace:dict[str, Any], context:int | None) -> list[dict[str, Any]]:
   return [r for r in trace.get("rows", []) if r.get("scope") == "kernel" and (context is None or r.get("context") == context)]
-
-
-def _eff_gbs(row:dict[str, Any]) -> float | None:
-  bytes_ = _f(row.get("phys_bytes"))
-  wall_us = _f(row.get("wall_us"))
-  if not bytes_ or not wall_us or wall_us <= 0:
-    return None
-  return effective_gbs(bytes_, wall_us)
 
 
 def _is_packed_prefill(row:dict[str, Any]) -> bool:
@@ -76,59 +61,61 @@ def _trusted_baseline_rate(rows:list[dict[str, Any]], *, quant:str, peak_gbs:flo
   return {"quant": quant, "eff_gbs": effective_gbs(bytes_, us), "rows": len(matches), "bytes": bytes_, "wall_us": us}
 
 
-def _floor_us(bytes_:float, gbs:float) -> float:
-  return floor_us(bytes_, gbs)
+def _prepare_prefill(baseline, candidate, context, wall_trace, peak_gbs):
+  ctx = _context(candidate, context)
+  cand = _scale_candidate(candidate, wall_trace, ctx)
+  identity = dict(context=ctx, model_id=cand.get("model_id") or baseline.get("model_id"),
+                  target_id=cand.get("target_id") or baseline.get("target_id"),
+                  baseline_provider=baseline.get("provider_id"), candidate_provider=cand.get("provider_id"))
+  rate = _trusted_baseline_rate(_kernel_rows(baseline, ctx), quant="Q4_K", peak_gbs=peak_gbs)
+  return identity, _whole(baseline, ctx), _whole(cand, ctx), _kernel_rows(cand, ctx), rate
+
+
+def _packed_facts(row, total_us):
+  wall_us = _f(row.get("wall_us")) or 0.0
+  return dict(kernel=row.get("kernel"), role=row.get("role"), quant=row.get("quant"), shape=row.get("shape") or [],
+              wall_us=wall_us, pct_step=100.0 * wall_us / total_us if total_us is not None else None,
+              phys_bytes=_f(row.get("phys_bytes")) or 0.0, current_eff_gbs=_eff_gbs(row),
+              resources=row.get("resources") or {})
 
 
 def prefill_roofline_report(baseline:dict[str, Any], candidate:dict[str, Any], *, context:int | None = None,
                             peak_gbs:float | None = None, wall_trace:dict[str, Any] | None = None) -> dict[str, Any]:
   peak_gbs = need_peak_gbs(peak_gbs, "prefill_roofline_report")
-  ctx = _context(candidate, context)
-  cand = _scale_candidate(candidate, wall_trace, ctx)
-  bwhole, cwhole = _whole(baseline, ctx), _whole(cand, ctx)
+  identity, _, cwhole, crows, q4_rate = _prepare_prefill(baseline, candidate, context, wall_trace, peak_gbs)
   ctotal = _f(cwhole.get("wall_us")) or 0.0
-  context_tokens = int(ctx or cwhole.get("context") or 0)
-  brows, crows = _kernel_rows(baseline, ctx), _kernel_rows(cand, ctx)
-  packed = [r for r in crows if _is_packed_prefill(r)]
-  q4_rate = _trusted_baseline_rate(brows, quant="Q4_K", peak_gbs=peak_gbs)
-  rates = {"Q4_K": q4_rate}
+  context_tokens = int(identity["context"] or cwhole.get("context") or 0)
 
   total_bytes = _f(cwhole.get("total_bytes")) or sum(float(r.get("phys_bytes") or 0.0) for r in crows)
-  raw_floor = _floor_us(total_bytes, peak_gbs) if total_bytes and peak_gbs else None
+  raw_floor = floor_us(total_bytes, peak_gbs) if total_bytes and peak_gbs else None
   raw_tok_s = context_tokens / raw_floor * 1e6 if raw_floor and context_tokens else None
 
   rows = []
   q4_reclaim = 0.0
   optimistic_reclaim = 0.0
+  rates = {"Q4_K": q4_rate}
   q4_target_gbs = q4_rate["eff_gbs"] if q4_rate else None
-  for row in packed:
-    wall_us = _f(row.get("wall_us")) or 0.0
-    bytes_ = _f(row.get("phys_bytes")) or 0.0
-    eff = _eff_gbs(row)
+  for row in crows:
+    if not _is_packed_prefill(row):
+      continue
+    facts = _packed_facts(row, ctotal or None)
+    wall_us, bytes_ = facts["wall_us"], facts["phys_bytes"]
     target_gbs = q4_target_gbs if row.get("quant") == "Q4_K" else None
-    target_us = _floor_us(bytes_, target_gbs) if target_gbs and bytes_ else None
+    target_us = floor_us(bytes_, target_gbs) if target_gbs and bytes_ else None
     reclaim = max(0.0, wall_us - target_us) if target_us is not None else None
     if reclaim is not None:
       q4_reclaim += reclaim
-    optimistic_us = _floor_us(bytes_, q4_target_gbs) if q4_target_gbs and bytes_ else None
+    optimistic_us = floor_us(bytes_, q4_target_gbs) if q4_target_gbs and bytes_ else None
     optimistic_row_reclaim = max(0.0, wall_us - optimistic_us) if optimistic_us is not None else None
     if optimistic_row_reclaim is not None:
       optimistic_reclaim += optimistic_row_reclaim
     rows.append({
-      "kernel": row.get("kernel"),
-      "role": row.get("role"),
-      "quant": row.get("quant"),
-      "shape": row.get("shape") or [],
-      "wall_us": wall_us,
-      "pct_step": 100.0 * wall_us / ctotal if ctotal else None,
-      "phys_bytes": bytes_,
-      "current_eff_gbs": eff,
+      **facts,
       "trusted_target_gbs": target_gbs,
       "trusted_target_us": target_us,
       "trusted_reclaimable_us": reclaim,
       "optimistic_q4_rate_us": optimistic_us,
       "optimistic_reclaimable_us": optimistic_row_reclaim,
-      "resources": row.get("resources") or {},
     })
   rows.sort(key=lambda r: r.get("optimistic_reclaimable_us") or 0.0, reverse=True)
 
@@ -136,11 +123,7 @@ def prefill_roofline_report(baseline:dict[str, Any], candidate:dict[str, Any], *
   optimistic_wall = max(0.0, ctotal - optimistic_reclaim)
   return {
     "schema": "boltbeam.prefill_roofline_report.v1",
-    "context": ctx,
-    "model_id": cand.get("model_id") or baseline.get("model_id"),
-    "target_id": cand.get("target_id") or baseline.get("target_id"),
-    "baseline_provider": baseline.get("provider_id"),
-    "candidate_provider": cand.get("provider_id"),
+    **identity,
     "peak_gbs": peak_gbs,
     "summary": {
       "current_wall_us": ctotal,
@@ -217,30 +200,9 @@ def prefill_roofline_markdown(report:dict[str, Any]) -> str:
       _fmt(row.get("trusted_target_gbs")),
       _fmt(row.get("trusted_target_us")),
       _fmt(row.get("trusted_reclaimable_us")),
-      _resource_text(res),
+      _resource_text(res, launch_geometry=False),
     ]) + " |")
   lines += ["", "## Next Work", ""]
   for item in report.get("next_work", []):
     lines.append(f"- {item['role']} {item['quant']} `{item['shape']}`: {_fmt(item.get('reclaimable_us_to_optimistic_q4_rate'))} us reclaimable; {item['suggested_resolution']}")
   return "\n".join(lines) + "\n"
-
-
-def _fmt(value:Any) -> str:
-  v = _f(value)
-  return "" if v is None else f"{v:.3f}"
-
-
-def _resource_text(resources:dict[str, Any]) -> str:
-  if not resources:
-    return "missing"
-  parts = []
-  if resources.get("global_size"):
-    parts.append("global=" + "x".join(str(x) for x in resources["global_size"]))
-  if resources.get("local_size"):
-    parts.append("local=" + "x".join(str(x) for x in resources["local_size"]))
-  if resources.get("workgroup_threads") is not None:
-    parts.append(f"threads={resources['workgroup_threads']}")
-  for key in ("lds_bytes", "scratch_bytes", "vgpr", "sgpr"):
-    if resources.get(key) is not None:
-      parts.append(f"{key}={resources[key]}")
-  return ", ".join(parts) or "present"

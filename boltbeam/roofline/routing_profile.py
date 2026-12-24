@@ -7,10 +7,13 @@ holding the hottest experts. A source with a ranking and no counts keeps it in `
 no hit rate). Engine-blind: an engine's adapter (data/routing_adapters.json) turns its own record into one of these."""
 from __future__ import annotations
 
+import collections
 import hashlib
+import itertools
 import json
 import pathlib
 import re
+import statistics
 from typing import Any
 
 SCHEMA = "boltbeam.routing_profile.v1"
@@ -19,17 +22,26 @@ HEAD_BYTES = 16 << 20  # a model is known by its first file's first 16 MiB (its 
 MEASURED, UNIFORM = "a measured routing profile", "uniform routing (assumed: no measured routing profile)"
 
 
-def layers_from(tokens:dict[int, list[list[int]]]) -> list[dict[str, Any]]:
-  """The per-layer records from each layer's selections, one list of expert ids per token."""
+WIDTHS = range(2, 17)  # the columns a launch reads at once (a verify of up to 15 drafts)
+
+
+def layers_from(tokens:dict[int, list[list[int]]], where:Any = None, ordered:bool = False) -> list[dict[str, Any]]:
+  """The per-layer records from each layer's selections, one list of expert ids per token. where: the source's index -> (layer,
+  visit) when the header loops blocks (a record a visit, 0 the first pass). ordered (rows in text order): each record keeps
+  `consecutive`, per w in WIDTHS the mean distinct experts of w consecutive tokens (aligned windows), what w such columns read."""
   out = []
   for il in sorted(tokens):
-    rows = tokens[il]
-    counts: dict[str, int] = {}
-    for row in rows:
-      for e in row:
-        counts[str(int(e))] = counts.get(str(int(e)), 0) + 1
-    out.append({"layer": int(il), "shape": [len(rows), len(rows[0]) if rows else 0], "expert_counts": counts})
+    rows, counts = tokens[il], collections.Counter(str(int(e)) for row in tokens[il] for e in row)
+    layer, visit = where(il) if where else (int(il), None)
+    win = {str(w): round(statistics.fmean(len(set(itertools.chain(*rows[i:i + w]))) for i in range(0, len(rows) - w + 1, w)), 3) for w in WIDTHS if len(rows) >= w}
+    out.append({"layer": layer, **({} if visit is None else {"visit": visit}), "shape": [len(rows), len(rows[0]) if rows else 0],
+                "expert_counts": dict(counts), **({"consecutive": win} if ordered and win else {})})
   return out
+
+
+def key(r:dict[str, Any]) -> Any:
+  """A record's place: its layer, with its visit when the header loops it ([layer, visit])."""
+  return [r["layer"], r["visit"]] if "visit" in r else r["layer"]
 
 
 def identity(model:str | pathlib.Path) -> dict[str, Any]:
@@ -47,9 +59,9 @@ def record(layers:list[dict[str, Any]] | None, *, model:dict[str, Any], source:d
   saw for under half the most tokens any layer saw is left out and named in source.layers_not_measured (a reader takes
   it as uniform): its few tokens are not its routing."""
   most = max((r["shape"][0] for r in layers or []), default=0)
-  short = [r["layer"] for r in layers or [] if r["shape"][0] * 2 < most]
+  short = [key(r) for r in layers or [] if r["shape"][0] * 2 < most]
   if short:
-    layers, source = [r for r in layers if r["layer"] not in short], {**source, "layers_not_measured": short}
+    layers, source = [r for r in layers if key(r) not in short], {**source, "layers_not_measured": short}
   p = {"schema": SCHEMA, "model": model, "source": source, "n_expert": n_expert, "layers": layers or [], **({"ranking": ranking} if ranking else {})}
   check(p)
   if layers:
@@ -66,21 +78,30 @@ def check(p:dict[str, Any]) -> None:
     raise ValueError("a routing profile needs per-layer counts or a ranking")
   for r in p.get("layers") or []:
     selected_experts(r, tokens=r["shape"][0], top_k=r["shape"][1], experts=p["n_expert"])
-  if len({r["layer"] for r in p.get("layers") or []}) != len(p.get("layers") or []):
-    raise ValueError("a layer appears twice in the routing profile")
+  if len({str(key(r)) for r in p.get("layers") or []}) != len(p.get("layers") or []):
+    raise ValueError("a layer (or a layer's visit) appears twice in the routing profile")
 
 
-def reached(p:dict[str, Any], w:int) -> list[float]:
-  """Per layer, the expected distinct experts a chunk of w tokens reaches (prefill_work.experts_reached of the counts)."""
+def reached(p:dict[str, Any], w:int, visits:bool = False) -> list[float]:
+  """Per layer, the expected distinct experts a chunk of w tokens reaches a forward (prefill_work.experts_reached, tokens independent:
+  an estimate; a looped layer's visits summed). visits: per record, what one launch reads (consecutive(): measured)."""
   from boltbeam.roofline.prefill_work import experts_reached
   ls = p["layers"]
-  return experts_reached(w, p["n_expert"], ls[0]["shape"][1], len(ls), ls)
+  if visits:
+    return [experts_reached(w, p["n_expert"], r["shape"][1], 1, [r])[0] for r in ls]
+  return experts_reached(w, p["n_expert"], ls[0]["shape"][1], len({r["layer"] for r in ls}), ls)
 
 
 def hottest(p:dict[str, Any]) -> list[tuple[int, int, float]]:
-  """(layer, expert, share of the layer's tokens that select it), hottest first; ties by layer then expert."""
-  rows = [(r["layer"], int(e), c / r["shape"][0]) for r in p["layers"] for e, c in r["expert_counts"].items()]
-  return sorted(rows, key=lambda x: (-x[2], x[0], x[1]))
+  """(layer, expert, share of the layer's tokens that select it; a looped layer's visits summed: one stored expert),
+  hottest first; ties by layer then expert."""
+  share = sum((collections.Counter({(r["layer"], int(e)): c / r["shape"][0] for e, c in r["expert_counts"].items()}) for r in p["layers"]), collections.Counter())
+  return sorted(((l, e, s) for (l, e), s in share.items()), key=lambda x: (-x[2], x[0], x[1]))
+
+
+def consecutive(p:dict[str, Any], w:int) -> list[float] | None:
+  """Per record, the distinct experts measured over w consecutive tokens (layers_from ordered), or None when a record has none."""
+  return None if None in (got := [(r.get("consecutive") or {}).get(str(w)) for r in p["layers"]]) or not got else got
 
 
 def hit_rate(p:dict[str, Any], slots:int) -> float:
@@ -92,14 +113,15 @@ def hit_rate(p:dict[str, Any], slots:int) -> float:
 
 def concentration(p:dict[str, Any], top:float = 0.1) -> float:
   """The share of selections the hottest `top` of all (layer, expert) pairs take (uniform: `top`)."""
-  return hit_rate(p, round(top * len(p["layers"]) * p["n_expert"]))
+  return hit_rate(p, round(top * len({r["layer"] for r in p["layers"]}) * p["n_expert"]))
 
 
 def summary(p:dict[str, Any]) -> dict[str, Any]:
   """What a reader reads off the counts: tokens, per chunk the experts reached per layer against uniform routing, and
   the top-10% concentration."""
   k, n = p["layers"][0]["shape"][1], p["n_expert"]
-  return {"tokens": min(r["shape"][0] for r in p["layers"]), "top_k": k, "layers": len(p["layers"]),
+  return {"tokens": min(r["shape"][0] for r in p["layers"]), "top_k": k, "layers": len({r["layer"] for r in p["layers"]}),
+          **({"visits": len(p["layers"])} if any("visit" in r for r in p["layers"]) else {}),
           "reached": {str(w): [round(x, 2) for x in reached(p, w)] for w in CHUNKS},
           "uniform": {str(w): round(n * (1 - (1 - k / n) ** w), 2) for w in CHUNKS},
           "top10_share": round(concentration(p), 4)}

@@ -467,5 +467,144 @@
       "normalization_notes": "No gfx11 memory-controller request metric is currently mapped. Request conversion and read/write composition require explicit calibration.",
       "known_non_equivalences": ["Memory-controller request scopes differ by provider."]
     }
-  ]
+  ],
+  "kernel_diff": {
+   "why": "ncu-audit --pair --collect / --source (kernel-diff): the absolute memory counters two kernels are compared on, per launch, and the cause classes a difference is read as. absorb-20261204 KD (12-07): in both known gaps the cause was the top memory-volume delta per launch with the output fixed; a raw opcode ranking put MOV/IMAD codegen noise above it. Ranking: tier order below (bytes from DRAM first, then L2, then L1, then instructions; shares and launch facts are context, never ranked as a cause), inside a tier by ratio. A row part_of another (its hits) is a breakdown of that row: shown, never an unclassified cause alone.",
+   "tiers": [
+    "dram",
+    "l2",
+    "l1",
+    "shared",
+    "instructions",
+    "stall_share",
+    "launch",
+    "time"
+   ],
+   "cause_tiers": [
+    "dram",
+    "l2",
+    "l1",
+    "shared"
+   ],
+   "metric_sets": {"nvidia_sm120": [
+     {"name": "duration", "metric": "gpu__time_duration.sum", "tier": "time", "unit": "ns", "what": "each launch's duration under ncu (caches flushed, one kernel at a time): the ladder's rung 3 judges ours slower by the significance row (Fable review M4, absorb-20261204 D1)"}, {"name": "dram_bytes", "metric": "dram__bytes.sum", "tier": "dram", "unit": "bytes", "what": "bytes read and written at device memory (sm_120 has no dram__bytes_read.sum)"},
+     {"name": "l2_read_sectors_from_l1", "metric": "lts__t_sectors_srcunit_tex_op_read.sum", "tier": "l2", "unit": "sectors", "what": "L2 read sectors the L1/TEX unit asked for"},
+     {"name": "l2_read_sectors_from_l1_hit", "part_of": "l2_read_sectors_from_l1", "metric": "lts__t_sectors_srcunit_tex_op_read_lookup_hit.sum", "tier": "l2", "unit": "sectors", "what": "of those, L2 hits"},
+     {"name": "l2_bytes", "metric": "lts__t_bytes.sum", "tier": "l2", "unit": "bytes", "what": "all L2 bytes"},
+     {"name": "global_ld_requests", "metric": "l1tex__t_requests_pipe_lsu_mem_global_op_ld.sum", "tier": "l1", "unit": "requests", "what": "global load requests at L1 (one a warp-wide load instruction)"},
+     {"name": "global_ld_sectors", "metric": "l1tex__t_sectors_pipe_lsu_mem_global_op_ld.sum", "tier": "l1", "unit": "sectors", "what": "global load sectors at L1 (32 B each)"},
+     {"name": "global_ld_sectors_l1_hit", "part_of": "global_ld_sectors", "metric": "l1tex__t_sectors_pipe_lsu_mem_global_op_ld_lookup_hit.sum", "tier": "l1", "unit": "sectors", "what": "of those, L1 hits"},
+     {"name": "global_ld_instructions", "metric": "smsp__sass_inst_executed_op_global_ld.sum", "tier": "l1", "unit": "instructions", "what": "global load instructions executed (warp level)"},
+     {"name": "ldgsts_instructions", "metric": "smsp__sass_inst_executed_op_ldgsts.sum", "tier": "l1", "unit": "instructions", "what": "global-to-shared async copies executed"},
+     {"name": "shared_ld_instructions", "metric": "smsp__sass_inst_executed_op_shared_ld.sum", "tier": "shared", "unit": "instructions", "what": "shared memory load instructions executed"},
+     {"name": "instructions", "metric": "smsp__inst_executed.sum", "tier": "instructions", "unit": "instructions", "what": "all instructions executed (warp level)"},
+     {"name": "stall_long_scoreboard_pct", "metric": "smsp__warp_issue_stalled_long_scoreboard_per_warp_active.pct", "tier": "stall_share", "unit": "pct", "what": "warps stalled on global/local memory, % of active warps"},
+     {"name": "stall_lg_throttle_pct", "metric": "smsp__warp_issue_stalled_lg_throttle_per_warp_active.pct", "tier": "stall_share", "unit": "pct", "what": "warps stalled on a full global/local memory queue"},
+     {"name": "stall_barrier_pct", "metric": "smsp__warp_issue_stalled_barrier_per_warp_active.pct", "tier": "stall_share", "unit": "pct", "what": "warps stalled at a barrier"},
+     {"name": "stall_short_scoreboard_pct", "metric": "smsp__warp_issue_stalled_short_scoreboard_per_warp_active.pct", "tier": "stall_share", "unit": "pct", "what": "warps stalled on shared memory / MUFU"},
+     {"name": "stall_wait_pct", "metric": "smsp__warp_issue_stalled_wait_per_warp_active.pct", "tier": "stall_share", "unit": "pct", "what": "warps stalled on a fixed-latency wait"},
+     {"name": "registers_per_thread", "metric": "launch__registers_per_thread", "tier": "launch", "unit": "registers", "what": "registers a thread"},
+     {"name": "occupancy_pct", "metric": "sm__warps_active.avg.pct_of_peak_sustained_active", "tier": "launch", "unit": "pct", "what": "achieved occupancy"}]},
+   "significance": {
+    "spread_multiple": 3,
+    "min_relative": 0.05,
+    "min_launches": 2,
+    "why": "a delta counts when it exceeds spread_multiple x the two arms' launch-to-launch spread (max - min over the profiled launches) and min_relative of the larger arm; KD measured <1% spread on every counter over 2 launches, so 5% is the floor that a 2-launch spread cannot resolve below; a side with fewer than min_launches launches has no spread (noise unmeasured), named as a missing fact"
+   },
+   "line_classes": {
+    "uniform_sectors_per_request": 1.05,
+    "min_per_trip": 0.5,
+    "why": "a warp-wide load whose requests each touch one 32-B sector reads one address for the whole warp (KD pair 1: 1.0 sector a request on the 18 extra lines); a line counts as re-read every trip at min_per_trip or more executions a trip of its innermost loop (KD pair 1: 1.00; a line run once a block reads 0.003 a trip)"
+   },
+   "window": {
+    "kv_exts": [
+     "k",
+     "v"
+    ],
+    "mask_exts": [
+     "mask"
+    ],
+    "read_whole_share": 0.9,
+    "live_below": 0.9,
+    "why": "a capture's K and V sources are the KV the kernel must stream; the mask's live columns (a KV cell any query row can see: a finite entry) are the part it must read. An arm whose DRAM bytes reach read_whole_share of the full KV while the mask leaves less than live_below of it live reads masked cells (KD pair 2: generated 11.27 MB = the full 11.14 MB KV, port 2.50 MB, about the window)"
+   },
+   "pdl": {"wait": ["ACQBULK"], "trigger": ["PREEXIT"], "bulk_read_prefix": ["UBLKCP.S.G", "UTMALDG"], "global_load": ["LDG", "LDGSTS"], "exit": ["EXIT"],
+           "why": "the SASS of griddepcontrol.wait / griddepcontrol.launch_dependents on sm_90+ (ACQBULK / PREEXIT, read on sm_120a: absorb-20261204 X1-03 CTRL-Q8 up, hand and generated) and exact global load roots (LDG, LDGSTS), excluding LDGDEPBAR"},
+   "causes": {
+    "loop_invariant_reload": {
+     "what": "a value the loop does not change is re-read from global memory every loop trip: warp-uniform (one sector a request), mostly L1 hits, DRAM about equal",
+     "generator_term": "row_stage=smem",
+     "term_note": "the generator's row axis row_stage (global | smem), GENERAL: hoist a row's loop invariants (positions, sinks, rel coefficients) to shared once a block (absorb-20261204 ATT e83663ec7; decision inventory attn_port3 :26 rows 2-3)"
+    },
+    "mask_dead_reads": {
+     "what": "the kernel reads KV cells the mask hides: DRAM bytes near the full KV while the mask leaves only part of it live",
+     "generator_term": "chunk_skip=masked",
+     "term_note": "the generator's axis chunk_skip (masked): skip a KV chunk the mask hides entirely, GENERAL (absorb-20261204 LOOP-3 2377da884)"
+    },
+    "pdl_protocol_mismatch": {
+     "what": "the two kernels keep the PDL protocol differently in SASS: the global loads issued before griddepcontrol.wait (ACQBULK), the wait's or the trigger's (PREEXIT) presence, or the trigger's place against the wait. Loads before the wait overlap the previous kernel's tail in the engine; an isolated profile (each launch alone) cannot show that time. A cause CANDIDATE, never a price: what it costs depends on what the wait overlaps in the engine, which kernel-diff cannot see (absorb-20261204: PREP_KV generated with no PDL at all installed level; MIXNORM-Q8 waiting first was level in the trace; CTRL-Q8 up ~38 vs ~7 us in-engine). Ladder rung 4 (the in-engine A/B) prices it",
+     "generator_term": "pdl_ready / trigger placement",
+     "term_note": "GENERAL: which global loads a kernel issues before its dependency wait (static weights: yes; the previous kernel's outputs: never) and where it triggers its dependents (absorb-20261204 X1: CTRL-Q8 up, hand 16 x LDG.E.128 before the wait, generated 0)"
+    },
+    "weight_format_wider": {
+     "what": "our kernel reads its weights in a wider format than the reference (bytes an element, data/formats.json), and DRAM bytes rose: the extra bytes are the weights' own",
+     "generator_term": "weight_format",
+     "term_note": "GENERAL: read the weights in the format the reference reads (a registry row; a cached copy's layout is its own axis). Needs --weights REF=OURS (absorb-20261204 X1: CTRL-Q8 up BF16 words vs F32, DRAM 1.97x)"
+    },
+    "unclassified": {
+     "what": "a significant memory-volume delta no class reads: look at the extra lines and the stall lines",
+     "generator_term": null,
+     "term_note": "no generator term is mapped for an unclassified delta"
+    }
+   }
+  },
+  "ncu_bundles": {
+   "why": "ncu-store (profile-consolidate-20261219): a few named counter bundles, so agents' requests for one captured node merge into one ncu run (the union of the bundles asked) and a stored result answers the same request again. 12-19's jobs asked ad hoc lists of the same counters (time + L2 + DRAM; stall reasons; SourceCounters); these are those lists.",
+   "bundles": {
+    "memory": {
+     "what": "time, DRAM and L2 traffic and hit rates, global load requests, executed instructions, occupancy (agent-pattn2 srv / onelaunch lists)",
+     "metrics": [
+      "gpu__time_duration.sum",
+      "dram__bytes.sum",
+      "dram__throughput.avg.pct_of_peak_sustained_elapsed",
+      "lts__t_sector_hit_rate.pct",
+      "lts__t_sectors_srcunit_tex_op_read.sum",
+      "l1tex__t_sector_hit_rate.pct",
+      "l1tex__t_requests_pipe_lsu_mem_global_op_ld.sum",
+      "smsp__inst_executed.sum",
+      "sm__warps_active.avg.pct_of_peak_sustained_active",
+      "launch__grid_size",
+      "launch__registers_per_thread"
+     ]
+    },
+    "stalls": {
+     "what": "time and the warp-stall reasons per issued instruction (agent-pattn2 srv3 / hcgen lists)",
+     "metrics": [
+      "gpu__time_duration.sum",
+      "smsp__average_warps_issue_stalled_long_scoreboard_per_issue_active.ratio",
+      "smsp__average_warps_issue_stalled_short_scoreboard_per_issue_active.ratio",
+      "smsp__average_warps_issue_stalled_barrier_per_issue_active.ratio",
+      "smsp__average_warps_issue_stalled_wait_per_issue_active.ratio",
+      "smsp__average_warps_issue_stalled_lg_throttle_per_issue_active.ratio",
+      "smsp__average_warps_issue_stalled_mio_throttle_per_issue_active.ratio",
+      "smsp__average_warps_issue_stalled_math_pipe_throttle_per_issue_active.ratio",
+      "smsp__average_warps_issue_stalled_not_selected_per_issue_active.ratio",
+      "smsp__inst_executed.sum"
+     ]
+    },
+    "sites": {
+     "what": "time + SourceCounters (warp-state samples per SASS line): ncu-sites store:KEY",
+     "metrics": [
+      "gpu__time_duration.sum"
+     ],
+     "source_counters": true
+    },
+    "kernel_diff": {
+     "what": "what ncu-audit --pair --collect gathers: the sections, SourceCounters and the chip's kernel_diff metric set (ncu-audit --pair --counters store:A --counters store:B --source each record's provenance.source_csv)",
+     "metric_set": "kernel_diff",
+     "sections": true,
+     "source_counters": true
+    }
+   }
+  }
 }

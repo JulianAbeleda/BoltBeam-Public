@@ -1,13 +1,13 @@
 """What the TUI's Setup reads from the seam for three pipeline features: the engine settings a run may ask for
 (capture_settings.offered, one table with the pipeline's parser), repeated runs and their band (screen pipeline
---repeats, repeat_bands.summary), and Measure MTP (vllm_mtp.offer in the recommendation)."""
+--repeats, repeat_bands.summary), and Measure MTP (collectors/mtp.offer in the recommendation)."""
 import io
 import json
 
 import pytest
 
 from boltbeam.collectors import capture_scope
-from boltbeam.collectors import capture_settings as cs, vllm_mtp
+from boltbeam.collectors import capture_settings as cs, mtp
 from boltbeam.workflow import recommend as rec, repeat_bands as rb, screen
 from boltbeam.workflow import pipeline as pp
 from tests.test_recommend import checkpoint, facts, run
@@ -17,12 +17,13 @@ from tests.test_repeat_bands import repeat
 def test_offered_settings_follow_the_engine_and_the_parser(monkeypatch, tmp_path):
   assert [s["name"] for s in cs.offered("vllm")] == [k for k in cs.ASKED if k in cs.VLLM_SETTINGS]
   assert [s["name"] for s in cs.offered("llama.cpp")] == ["chunk_size", "n_gpu_layers", "n_cpu_moe", "override_tensor", "cpu_moe", "moe_cache_mib",
-                                                         "moe_cache_cpu_share", "spec_type", "draft_model", "cache_type_k_draft", "cache_ram"]
+                                                         "moe_cache_cpu_share", "spec_type", "draft_model", "cache_type_k", "cache_type_v", "cache_type_k_draft", "cache_ram",
+                                                         "load_mode"]
   by_llama = {s["name"]: s for s in cs.offered("llama.cpp")}  # a whole number whose least is 0 says so (the TUI takes 0)
   assert by_llama["cache_ram"]["least"] == 0 and by_llama["n_cpu_moe"]["least"] == 0 and "least" not in by_llama["chunk_size"]
-  assert cs.offered("tinygrad") == []
+  assert cs.offered("arkey") == []
   by = {s["name"]: s for s in cs.offered("vllm")}
-  assert by["mtp_prompt"]["choices"] == vllm_mtp.prompt_set()["ids"] and by["gemm_backends"]["choices"] == list(cs.GEMM_BACKENDS)
+  assert by["mtp_prompt"]["choices"] == mtp.prompt_set()["ids"] and by["gemm_backends"]["choices"] == list(cs.GEMM_BACKENDS)
   assert by["mtp"]["draft_head"] and by["mtp"]["whole"] and not by["attention_backend"]["draft_head"]
   seen = {}
   monkeypatch.setattr(pp, "pipeline_current", lambda args, out=None: seen.setdefault("args", args) and 0)
@@ -84,11 +85,11 @@ def test_repeat_summary_words_the_band_of_this_setup(tmp_path):
 
 
 def test_measure_mtp_is_offered_for_vllm_with_a_draft_head(tmp_path):
-  assert vllm_mtp.offer("llama.cpp", 1, facts=True) is None and vllm_mtp.offer("vllm", 0, facts=True) is None
-  assert vllm_mtp.offer("vllm", 1, facts=True) == {"ks": list(vllm_mtp.KS), "blocked": None}
-  assert "facts" in vllm_mtp.offer("vllm", 1, facts=False)["blocked"]
+  assert mtp.offer("llama.cpp", str(tmp_path / "m.gguf"), 1, facts=True) is None and mtp.offer("vllm", "/m", 0, facts=True) is None
+  assert mtp.offer("vllm", "/m", 1, facts=True) == {"ks": list(mtp.KS), "blocked": None} and mtp.offer("arkey", "/m", 1, facts=True) is None
+  assert "facts" in mtp.offer("vllm", "/m", 1, facts=False)["blocked"]
   out = run(checkpoint(tmp_path, 15.7), facts())
-  assert out["mtp_measure"]["ks"] == list(vllm_mtp.KS) and out["mtp_measured"] is None
+  assert out["mtp_measure"]["ks"] == list(mtp.KS) and out["mtp_measured"] is None
   assert run(checkpoint(tmp_path, 15.7, mtp=0), facts())["mtp_measure"] is None
   record = {"depths": {"short": {}}, "prompts": {}, "tokens": 256, "long_tokens": 0, "measured_at": "2026-11-08T10:00:00"}
   kept = rec.facts_with_mtp(facts(), "vllm", str(tmp_path), record)
@@ -98,7 +99,7 @@ def test_measure_mtp_is_offered_for_vllm_with_a_draft_head(tmp_path):
 def test_providers_carry_each_engines_settings_and_the_repeat_n(monkeypatch):
   from boltbeam.collectors import providers
   from boltbeam.target.targets import get_target
-  monkeypatch.setattr(providers, "available", lambda *a, **k: [{"provider": "vllm"}, {"provider": "tinygrad"}])
+  monkeypatch.setattr(providers, "available", lambda *a, **k: [{"provider": "vllm"}, {"provider": "arkey"}])
   monkeypatch.setattr(screen, "hardware_profile", lambda: {"gpu": {"name": "x", "devices": [{"name": "x", "memory_bytes": 1}]}})
   got = screen.provider_list(get_target("nvidia_sm120"))
   assert got["repeat_runs"] == capture_scope.PIN_RUNS
@@ -116,3 +117,11 @@ def test_a_held_repeat_takes_the_first_runs_machine_facts_as_they_are(tmp_path):
   got = pp.machine(second, hold=first)
   assert got["reused"] and got["reused_because"] == "held fixed for the repeat band: the facts of r-001"
   assert json.loads((second / MACHINE).read_text()) == facts
+
+
+@pytest.mark.parametrize("status,engine,offered", [("recommended", "llama.cpp", True), ("refused", "llama.cpp", False), ("recommended", "vllm", False)])
+def test_offload_offers_measure_routing_only_for_experts_and_an_engine_that_captures(monkeypatch, capsys, status, engine, offered):
+  monkeypatch.setattr(screen, "recommended", lambda *a, **k: {"model": "m", "offload": {"status": status, "page": {}}})
+  monkeypatch.setattr(screen, "_profile_arg", lambda args: {})
+  assert screen.main(["offload", "/m/q.gguf", "--target", "nvidia_sm120", "--engine", engine]) == 0
+  assert json.loads(capsys.readouterr().out)["routing"] is offered

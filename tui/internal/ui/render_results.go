@@ -91,16 +91,7 @@ func tieOutBody(t *seam.TieOut) string {
 	if t.Estimate != nil {
 		return b.String() + isolatedTieOut(t)
 	}
-	rows := [][]string{}
-	for i, l := range t.Lines {
-		sign := "+ "
-		if i == 0 {
-			sign = "  "
-		}
-		rows = append(rows, []string{sign + l.Label, fmt.Sprintf("%.3f", l.Ms), l.How})
-	}
-	rows = append(rows, []string{"= measured token", fmt.Sprintf("%.3f", *t.TokenMs), deref(t.TokenSource)})
-	b.WriteString(table(rows))
+	b.WriteString(table(tieOutRows(t, nil)))
 	for _, l := range t.Lines {
 		if len(l.Parts) > 0 {
 			parts := []string{}
@@ -431,9 +422,7 @@ func pairingBody(l seam.Loss) string {
 
 // isolatedTieOut is the tie-out of a run whose kernels were timed alone: only what is measured, the ideal at
 // context 1 and at the attended context, the token, and their difference. The split is one estimate line.
-func isolatedTieOut(t *seam.TieOut) string {
-	var b strings.Builder
-	rows := [][]string{{"  limit at context 1 (ideal)", fmt.Sprintf("%.3f", t.LimitMsCtx1), "derived"}}
+func tieOutRows(t *seam.TieOut, rows [][]string) [][]string {
 	for i, l := range t.Lines {
 		sign := "+ "
 		if i == 0 {
@@ -441,8 +430,13 @@ func isolatedTieOut(t *seam.TieOut) string {
 		}
 		rows = append(rows, []string{sign + l.Label, fmt.Sprintf("%.3f", l.Ms), l.How})
 	}
-	rows = append(rows, []string{"= measured token", fmt.Sprintf("%.3f", *t.TokenMs), deref(t.TokenSource)})
-	b.WriteString(table(rows))
+	return append(rows, []string{"= measured token", fmt.Sprintf("%.3f", *t.TokenMs), deref(t.TokenSource)})
+}
+
+func isolatedTieOut(t *seam.TieOut) string {
+	var b strings.Builder
+	rows := [][]string{{"  limit at context 1 (ideal)", fmt.Sprintf("%.3f", t.LimitMsCtx1), "derived"}}
+	b.WriteString(table(tieOutRows(t, rows)))
 	e := t.Estimate
 	up, least := "", ""
 	if e.Scaled {

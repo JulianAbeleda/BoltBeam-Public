@@ -1,9 +1,10 @@
 """Composable MMQ invocation phases; device execution remains a separate v7 objective."""
 from __future__ import annotations
-import json,os,pathlib,tempfile
+from pathlib import Path
 from dataclasses import dataclass
 from typing import Any,Mapping
 from boltbeam.artifacts.base import sha256_json
+from boltbeam.perf._freeze import freeze_prediction
 
 PHASES=("source_construction","schedule_creation","compile_cache_lookup","output_readback","kernel_device")
 
@@ -47,19 +48,9 @@ def predict_invocation(model:InvocationModel,device_prediction:Mapping[str,Any],
   return {**body,"prediction_id":sha256_json(body)}
 
 
-def freeze_invocation(prediction:Mapping[str,Any],output:str|pathlib.Path):
+def freeze_invocation(prediction:Mapping[str,Any],output:str|Path):
   if prediction.get("schema")!="boltbeam.mmq_invocation_prediction.v1" or prediction.get("candidate_timing_used") is not False or prediction.get("holdout_timing_used") is not False:raise ValueError("prediction is not holdout-clean")
-  body={"schema":"boltbeam.mmq_invocation_freeze.v1","prediction":dict(prediction),"frozen_before_invocation_holdout_read":True};out={**body,"freeze_id":sha256_json(body)};path=pathlib.Path(output)
-  if path.exists():raise FileExistsError(path)
-  fd,tmp=tempfile.mkstemp(prefix=f".{path.name}.",dir=path.parent)
-  try:
-    with os.fdopen(fd,"w") as f:json.dump(out,f,indent=2,sort_keys=True);f.write("\n")
-    os.replace(tmp,path)
-  except Exception:
-    try:os.unlink(tmp)
-    except FileNotFoundError:pass
-    raise
-  return out
+  return freeze_prediction(prediction, output, "boltbeam.mmq_invocation_freeze.v1", "frozen_before_invocation_holdout_read")
 
 
 __all__=["InvocationModel","PHASES","fit_invocation_model","freeze_invocation","predict_invocation"]

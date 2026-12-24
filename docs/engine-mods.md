@@ -52,21 +52,63 @@ no kernel rows yet to label what a manifest installs.
 another commit each mod tried in series order in a scratch clone, applies or conflicts by name, never forced. It names
 a mod left out because an apply dependency is not chosen, and the uncommitted or untracked changes in the checkout
 that a clone does not carry. By default it takes the series for the base: its identical and quality-gated mods, the
-set the published benchmark measured (llama.cpp 1.0.0: all 13, 04 mtp-share-head quality-gated; never a parked one).
+set the benchmarks measured (never a parked one; the published one is for llama.cpp 1.0.0, a version retired
+2026-11-24 and kept as history).
 The list marks the quality-gated ones and names their evidence (`engine_patches.json` `benchmarks`, keyed
-engine/version: arkey_ie_mods benchmarks/llama.cpp-1.0.0-0.3.26). `--label identical|quality-gated|untested` takes
+engine/version: arkey_ie_mods benchmarks/llama.cpp-1.0.0-0.3.26, the retired 1.0.0's: no live mod names it). `--label identical|quality-gated|untested` takes
 only the series mods with those labels, `--mod ID` exactly those mods. `boltbeam mods apply` (the 0.3.26 `--apply`
 still works) applies all of them or none to a clone of the checkout at its commit (yours is never changed; a rerun
 resets the clone), builds it with the engine's install recipe (workflow/engine_update.install) and records it in
 `~/.boltbeam/builds.json` under `modded`, once per set of mods, as "applied, not verified". tune names such a build
 "Modded build, applied, not verified" beside its setup.
 
+It is the one way a project build is made (build-identity step 2, 2026-11-25; hand cmake is not a supported path).
+`--mods-src DIR` reads the mods from a local checkout at its HEAD (or `--pin`): a work-in-progress branch counts, a
+checkout with uncommitted changes is refused. A tree without .git, or an engine checkout at a local commit that is not a
+mods base, is refused: their changes are in no mods commit. `--name` names the build and its folder (never one it did
+not begin), `--jobs` the compile's parallel jobs, `--no-build-check` leaves the GPU operator test to `doctor --check`.
+Every program and library looks for libraries in its own folder (`$ORIGIN`). The record keeps `made` (mods commit and
+whether it is the pin, on the remote or local only; base commit and checkout), the configure settings that change code
+(CMakeCache lines, the CUDA compiler version), each kernel list with its files' sha256 and entry ids, and the run
+identity (every file the loader resolves, hashed). `boltbeam builds list|add|use|remove|import` moves the registry:
+`add` records a build made outside the project (a stock reference, a package manager's) as external and refuses one
+carrying engine mods; `use` moves current; `remove` drops a record, never files; `import` takes a build BoltBeam made
+from another registry file when its files are still the bytes it hashed.
+
+A run on a modded build sets the switches of its mods (`workflow/mods.run_env`) except the `engine_patches.json`
+`plan_only` rows: they are built but left off, and tune's spend fit or the mod's own tune row names the switch where
+it pays. Since 2026-11-24 `mtp-share-head` (quality-gated) is one of them (owner rule: a switch that can change text
+is off by default for others). Who is affected: a qwen4exp model with an MTP draft on a modded build. The draft now
+loads its own output head (+357 MB of VRAM for a hot-220-style draft; tune charges it) and its drafts, so its text,
+match stock at more settings (onoff-ncmoe-20261124: 5/57 turns equal with it on at -c 86016 -ncmoe 2). Opt back in by
+setting `LLAMA_MTP_SHARE_HEAD=1` on the server line; tune's spend fit names it (`draft_shared_head`) only where the
+same plan with it off does not fit, as on the 256k line, which does not load without it (r7). Where the plan with it
+off fits but no measured setup ran it off, the measured (on) setups stay ranked and the fit says the off cost is
+unmeasured. tune's memory fit reads the opt-in from the environment it runs in (`LLAMA_MTP_SHARE_HEAD=1 boltbeam tune
+...`); `pipeline --modded` says the switch is off and the `--engine-env` that sets it. Every other run "as the build
+runs" (the hot-draft derivation, routing capture, the screen's tune run) now runs with it off unless it is set in
+that environment: a hot draft derived so is measured with the draft's own head, not the target's the 256k plan runs
+with, and a screen run at 256k with it off will not load.
+
+`boltbeam doctor --exact SERVER_LINE` checks the line's own switches and kernel list against the same build: ON is the
+line as given, the build's run env only for a switch the line does not set (a differing value is said); OFF drops
+only the identical switches. Each (switch, value) is classed by the mods index `resolve` reads (`$BOLTBEAM_IE_MODS`
+and `$BOLTBEAM_IE_MODS_PIN` choose it); a quality-gated switch, every switch its row's `depends_on.run` needs and the
+switch its tune spend row runs with (`with`: kv-stream with graph-cap) stay in both arms, as do the draft and every
+other argument. A `LLAMA_`/`GGML_` name the build's base source already has is the engine's own, kept in both arms; any
+other name with no row there is "not checked", named. Equal replies with a different per-turn draft schedule
+(drafted, accepted) is "schedule differs", never a pass. The result names what was held in both arms, why, and what
+was varied, with its value.
+
 Every mods build is configured with its base commit (`engine_patches.json` `apply` `commit_cmake`; llama.cpp:
 `-DLLAMA_BUILD_COMMIT=<base> -DGGML_BUILD_COMMIT=<base> -DGIT_EXE=OFF`), a checkout's too: its ggml commit is the
 full 40-character base and ggml's `-dirty` marker no longer appears (the applied mods would have made it dirty). Once
 built, the commit it says (`commit_header`: build/ggml/src/ggml-version.h) must be the base, or it is refused and not
 recorded. A source tree without .git (git archive, tarball, a copy) is accepted: it cannot say its commit, so it is
-taken as the base of the newest released mods version in the pinned index (or `--base VERSION|COMMIT`), copied
+taken as the base of `--base VERSION|COMMIT`, else of the engine's only live mods version, else of its one live released
+version (a llama.cpp tree carries no evidence of its commit: its build number comes from git); none or several (since
+1.0.0 retired, no llama.cpp version names a release) is refused with the live versions listed, never guessed, and a
+retired version (index `retired.versions`) is never taken: `--base` naming one is refused with its date and why. Copied
 (top-level build directories left out) instead of cloned, and never checked: its header agrees by construction, so
 its commit line and every kernel line say "base taken, unchecked: the build was told it is <base>", its status is
 "applied, not verified; base unchecked (no .git)" and its key is marked `-copy`, so it never replaces a checkout's

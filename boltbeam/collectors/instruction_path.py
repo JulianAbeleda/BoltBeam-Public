@@ -532,10 +532,10 @@ def cuda_tool(name:str, hint:str | pathlib.Path | None = None) -> str | None:
 
 
 def ncu_observe(argv:list[str], env:dict[str, str] | None, out:pathlib.Path, templates:set[str],
-                signatures:dict[str, str], *, ncu:str | None = None, launches:int = 200, from_start:bool = False) -> dict[str, Any]:
+                signatures:dict[str, str], *, ncu:str | None = None, launches:int = 200, from_start:bool = False, mem_max:str | None = None) -> dict[str, Any]:
   """The program run once under ncu (its profiler range only; from its start for a program that opens none, such as
   llama-bench), the launches of the named templates profiled for their executed SASS (SourceCounters), at most
-  `launches` of them: {"kernels": ncu_table, "how"}."""
+  `launches` of them: {"kernels": ncu_table, "how"}. mem_max: the user scope's cap (ncu_counters.MEM_MAX when None)."""
   import os
   tool = ncu or shutil.which("ncu")
   if not tool or not templates:
@@ -543,14 +543,14 @@ def ncu_observe(argv:list[str], env:dict[str, str] | None, out:pathlib.Path, tem
   out.mkdir(parents=True, exist_ok=True)
   names = "|".join(re.escape(function_name(t)) for t in sorted(templates))
   rep = out / "ncu"
-  from boltbeam.profiler.ncu_counters import ncu_command
+  from boltbeam.profiler.ncu_counters import MEM_MAX, cap_failure, ncu_command
   proc = subprocess.run(ncu_command(argv, out=str(rep), ncu=tool, sections=("SourceCounters",), kernel_name=f"regex:{names}",
-                                    launch_count=launches, profile_from_start="on" if from_start else "off",
+                                    launch_count=launches, profile_from_start="on" if from_start else "off", user_mem_max=mem_max or MEM_MAX,
                                     replay_mode="application"),  # kernel replay saves the engine's whole GPU pool to host
                         capture_output=True, text=True, timeout=7200, env={**os.environ, **(env or {})})
   (out / "ncu.log").write_text(proc.stdout + proc.stderr)
   if proc.returncode != 0 or not rep.with_suffix(".ncu-rep").exists():
-    raise RuntimeError(f"ncu exited {proc.returncode}: {proc.stderr.strip()[-300:]}")
+    raise RuntimeError(f"{cap_failure(proc.returncode, mem_max or MEM_MAX, out / 'ncu.log')}: {proc.stderr.strip()[-300:]}")
   csv_text = subprocess.run([tool, "-i", str(rep.with_suffix(".ncu-rep")), "--page", "source", "--print-source", "sass",
                              "--csv"], capture_output=True, text=True, timeout=3600).stdout
   table = ncu_table(ncu_entries(csv_text.splitlines()), signatures)

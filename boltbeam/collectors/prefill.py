@@ -109,7 +109,7 @@ def _bench(run:pathlib.Path) -> str:
   from boltbeam.collectors.replay import SERVER  # a replay's captures time the build its server ran
   bench = find(build=(json.loads((run / SERVER).read_text()).get("binary") if (run / SERVER).is_file() else None))
   if bench is None:
-    raise CannotMeasure(f"llama-bench was not found in ${ENV} or on PATH", f"export {ENV}=/path/to/llama-bench")
+    raise CannotMeasure("the selected llama.cpp build has no llama-bench (engine_builds.selected)", f"export {ENV}=/path/to/llama-bench")
   return bench
 
 
@@ -159,7 +159,8 @@ def llama_truth(run:pathlib.Path, model:str, length:int, *, device:int = 0) -> d
   pin, env = one_gpu(run, "llama.cpp")
   cmd = llama_argv(bench, model, length, LLAMA_REPS, extra=[*pin, *llama_flags(run, length, binary=bench)])
   with gpu_telemetry.run_telemetry(run, device) as tele:
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=3600, cwd=run, env={**os.environ, **env})
+    from boltbeam.collectors.llama_bench_decode import launch_env  # its own build's libraries, refused when another is selected
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=3600, cwd=run, env={**os.environ, **launch_env(bench), **env})
   retain_native(run, str(length), cmd, proc.stdout)
   if proc.returncode != 0:
     raise RuntimeError(f"llama-bench exited {proc.returncode}: {proc.stderr.strip()[-300:]}")

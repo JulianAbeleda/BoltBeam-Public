@@ -7,24 +7,17 @@ number is read from the run's files; nothing here measures. The table is built o
 """
 from __future__ import annotations
 
-import json
 import pathlib
 from typing import Any
 
 from boltbeam.workflow import tie_out as tie
+from boltbeam.artifacts.run_io import optional_record
 from boltbeam.collectors import replay_overhead
 from boltbeam.collectors.prefill import timing_reference
 
 PER = "per turn"
 TITLE = "The session: one turn at each depth"
 COLUMNS = ("depth", "turn ms", "turn tok/s", "tokens computed", "decode tok/s", "KV cache", "next tokens", "clock")
-
-
-def _read(path:pathlib.Path) -> dict[str, Any]:
-  try:
-    return json.loads(path.read_text())
-  except (OSError, ValueError):
-    return {}
 
 
 def _mib(b:float | None) -> str:
@@ -132,7 +125,7 @@ def compaction(comp:dict[str, Any] | None, done:list[dict[str, Any]]) -> str | N
 def where(run:pathlib.Path, trace:dict[str, Any]) -> dict[str, Any] | None:
   """The where table of the turn captured at the focus depth (session_trace.json), tied out to the untraced turn."""
   from boltbeam.collectors.session import TRACE
-  st = _read(run / TRACE)
+  st = optional_record(run / TRACE)
   depth = st.get("depth")
   attr = next(iter((st.get("lengths") or {}).values()), None)
   row = next((r for r in trace.get("rows") or [] if r.get("scope") == "whole_step" and r.get("context") == depth
@@ -148,7 +141,7 @@ def where(run:pathlib.Path, trace:dict[str, Any]) -> dict[str, Any] | None:
 def loss_block(run:pathlib.Path, manifest:dict[str, Any], base:dict[str, Any]) -> dict[str, Any]:
   """The results' loss block for a session run, on the decode block's keys (base) so every renderer reads it: the
   turn at the focus depth against the sum of its kernels' ceilings, the session table beside it."""
-  trace = _read(run / "timing_trace.json")
+  trace = optional_record(run / "timing_trace.json")
   out = {**base, "workload": "session", "per": PER, "runtimes": [], "roles": [], "tie_out": None, "where_token_goes": None,
          "session": table(trace)}
   head = next((r for r in trace.get("rows") or [] if r.get("scope") == "whole_step" and r.get("context") == trace.get("focus")
@@ -169,7 +162,7 @@ def loss_block(run:pathlib.Path, manifest:dict[str, Any], base:dict[str, Any]) -
     from boltbeam.collectors.session import TRACE  # the capture's own refusal when it said one
     from boltbeam.workflow.prefill import captured_whole
     from boltbeam.collectors.capture_scope import find
-    got = next(iter((_read(run / TRACE).get("lengths") or {}).values()), None) or {}
+    got = next(iter((optional_record(run / TRACE).get("lengths") or {}).values()), None) or {}
     out["captured_token"] = cw = captured_whole(got, head, "turn", head.get("qualification_ms") or head["turn_ms"], find(run, f"prefill {n}"))
     out["missing"] = ". ".join(filter(None, (got.get("not_captured") or "no turn captured in the model: step 5 (role time) has not run for this run", (cw or {}).get("words")))).rstrip(".")
   return out

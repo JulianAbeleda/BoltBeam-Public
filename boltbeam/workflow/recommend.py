@@ -39,6 +39,7 @@ from boltbeam.profile import loaders
 from boltbeam.roofline import prefill_work as pw
 from boltbeam.target import gpu as tgpu, vendors
 from boltbeam.workflow import chips, layout as lay, offload as off
+from boltbeam.core.refused import owner_present   # the host table (offload --table-source) is owner tooling: read where present
 
 TIE = 0.05  # limits within this share of the best are one prediction (docs/multi-gpu-recommendation-checks.md)
 UTILIZATION = 0.90  # vLLM --gpu-memory-utilization, Arkey's value
@@ -251,12 +252,15 @@ def facts_with_mtp(facts:dict[str, Any], engine:str, path:str, record:dict[str, 
   Both sessions ran k=0: their paired k=0 ratio is the drift between them, recorded (drift), and the merge is refused
   when it exceeds the smallest gain between neighbouring ks it would join across sessions. Each row's speedup stays
   against its own session's k=0."""
-  key = lambda e: (e["prompts"]["sha256"], e["tokens"], e.get(engine), e.get("gpu"), (e.get("long_text") or {}).get("sha256"), e.get("schema"))  # noqa: E731
+  adapter = mtp_core.engine(engine)
+  setup = adapter.cache_setup(record) if hasattr(adapter, "cache_setup") else record.get("served_setup")
+  setup = setup if setup and setup.get("files") else None  # partial flags/env are not a complete serving-file identity
+  key = lambda e: (e["prompts"]["sha256"], e["tokens"], e.get(engine), e.get("gpu"), (e.get("long_text") or {}).get("sha256"), e.get("schema"), e.get("allocation"), e.get("served_setup"))  # noqa: E731
   at, ctx = record["measured_at"], lambda per_k: f"{next(iter(per_k.values()))['context']:.0f}"  # noqa: E731
   entry = {"prompts": record["prompts"], "tokens": record["tokens"], "gpu": ((facts.get("gpus") or [{}])[0]).get("name"), "long_text": record.get("long_text"), "schema": record.get("schema"), "size_check": record.get("size_check"),
-           "engine": engine, engine: sorted({e.get(engine) for e in record.get("engines", []) if e.get(engine)}), "depths": {}, "from": {}, "drift": {}}
+           "engine": engine, engine: sorted({e.get(engine) for e in record.get("engines", []) if e.get(engine)}), "allocation": record.get("allocation"), "served_setup": setup, "depths": {}, "from": {}, "drift": {}}
   prior = mtp_of(facts, engine, path)
-  if prior and key(prior) == key(entry) and prior.get("from"):
+  if setup is not None and prior and key(prior) == key(entry) and prior.get("from"):
     entry.update(depths={c: dict(v) for c, v in prior["depths"].items()}, **{f: {c: dict(v) for c, v in prior[f].items()} for f in ("from", "drift")})
   for per_k in (v for v in record["depths"].values() if v):
     c = ctx(per_k)
@@ -323,9 +327,11 @@ def mtp_choice(m:dict[str, Any] | None, context:int | None, *, seqs:int = 1, lim
   decode ends at or before the context, by no more than the prompt set's room."""
   if m:
     room = m["prompts"].get("room", m["tokens"])
-    return dc.choose(mtp_core.by_context(m["depths"]), context, lambda c, x: 0 <= x - c - m["tokens"] <= room, seqs=seqs, limit=limit and limit[0])
+    ch = dc.choose(mtp_core.by_context(m["depths"]), context, lambda c, x: 0 <= x - c - m["tokens"] <= room, seqs=seqs, limit=limit and limit[0])
+    return {**ch, "held": ch["held"] or "validation"} if ch else None
   depths = {float(context or CONTEXT): {0: (None, base), **{k: (f.get("per_prompt"), f["value"]) for k, f in (figs or {}).items()}}}
-  return dc.choose(depths, context, lambda c, x: True, seqs=seqs, limit=limit and limit[0]) if base and figs else None
+  ch = dc.choose(depths, context, lambda c, x: True, seqs=seqs, limit=limit and limit[0]) if base and figs else None
+  return {**ch, "held": ch["held"] or "validation"} if ch else None
 
 
 def mtp_tune(machine:dict[str, Any] | None, engine:str, model:str, context:int | None, backend:str | None, build:str | None, *,
@@ -910,6 +916,8 @@ def setup(profile:dict[str, Any], facts:dict[str, Any] | None, provider:str, gpu
     if (pre := (moe or {}).get("prefill") or {}).get("command"):
       pre["command"] += " " + " ".join(CACHE_RAM_OFF)
   env = dict(row.vllm_env) if provider == "vllm" else {}
+  if provider == "llama.cpp" and argv is not None and (host_table := owner_present("boltbeam.workflow.host_table")) and (table := host_table.settings(profile.get("source"))):   # a qualified host table's own record
+    argv, env, cram = [*(argv[:-2] if cram and cram["recommended"] else argv), *table["flags"]], {**env, **table["env"]}, None
   key = (provider, (facts or {}).get("gpus", [{}])[0].get("target_id"), profile.get("hidden_size"), profile.get("layer_count"), profile.get("ffn_size"))
   return {"schema": "boltbeam.recommended_setup.v1", "model": profile.get("source"), "model_warning": warn, "provider": provider, "gpu_count": n,
           "weights": {"resident": resident, "total": tb["total"], "vision": tb["vision"], "mtp": tb["mtp"], "source": tb["source"]},
@@ -958,7 +966,7 @@ def draft_cost(profile:dict[str, Any], tb:dict[str, Any], element_bytes:float, c
   None: no draft. Refused: a draft whose KV cannot be sized (an unknown draft is not a free one)."""
   if not (mtp and tb["mtp"]) and not draft:
     return None
-  per_layer = (pw.kv_bytes_per_token(profile, element_bytes=element_bytes) or 0.0) / max(pw.attention_layer_count(profile) or 1, 1)
+  per_layer = (pw.kv_bytes_per_token(profile, element_bytes=element_bytes) or 0.0) / max(pw.kv_slot_count(profile) or 1, 1)
   if not draft:
     return {"bytes": tb["mtp"], "kv_bytes": per_layer * max(tb["mtp_layers"], 1) * context, "what": "the MTP head, in the checkpoint",
             "kv_source": "one attended layer of this model per MTP layer"}

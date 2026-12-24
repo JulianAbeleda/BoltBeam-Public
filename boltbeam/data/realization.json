@@ -1,16 +1,7 @@
 {
  "schema": "boltbeam.realization.v1",
- "note": "The session map's audit table (workflow/session_map.py, read only there). levers: the lever class each kernel class (data/kernel_classes.json) and each non-kernel row (copies, host) is closed by; a class not listed is `kernel`. realization: per lever class, measured history: what a lever of that class realized against the gap or projection an audit gave before it was built (ratio = realized / projected, each row cited, run folders under ~/storage/boltbeam-runs). A class's factor is the median of its rows' ratios, at most 1; a class with no row has no factor and its targets rank last. A new realized pair is a new row. z: the standard errors a difference must clear (the kernel ledger's checks use 3). calls: words in a host API call's name, per vendor, for the call counts the shape flags read. A row's `predicted` is the search/span-saving prediction (boltbeam span-saving: the stock run's measured trace wall minus the candidate's bench in-model time; in-model, so no factor applies to it) and `predicted_ratio` = realized / predicted. A span prediction needs no factor: on the R1-R3 batch (read after the method was written; the host-wait rule came after, moving R1 by 0.06 us) it predicted 0.193 ms a step against 0.180-0.193 realized, search-realization-20261119. The factor here (session_map's) still scales the audit's gaps, which are not span predictions. projections: levers projected but never built or measured in the model; they hold no ratio and give no factor until realized. predictions: the registrations written before a candidate is measured: the candidate's hash (so a prediction and a realization row join on it), the pass and shape it was made at (`at`, PASS:SHAPE), predicted_ms_step, when it was registered, its source. A registration is never rewritten and stays after the measurement. historic: true marks one written after its measurement (region_gdn_gate and concat-rows: written into this record on 2026-11-20, after their sessions were measured): it is never counted blind, and its row says historic. A realization row with `candidate` is written from a session-ab record, in numbers: measured_ms_step (mean and 95% t interval over the pairs), turns [used, of], the prediction it was held against (predicted_for, predicted_at, predicted_ms_step, `prediction`: registered and when, or typed at measure time), realized_over_predicted, `artifact` (the sha256 of what ran) and `session` (the sha256 of the session record). Its key is (candidate, measured_at, session); a candidate sits under one class. When the prediction is for another candidate, pass or shape the row is `void`: the measurement stays, no ratio. `regressed`: the arm got slower. `ratio` (measured / projected_ms_step) is null without a projection and on a void row; a row with no ratio is not in the class's factor, a regressed one (ratio below 0) is.",
+ "note": "The session map's audit table (workflow/session_map.py, read only there). realization: per lever class, measured history: what a lever of that class realized against the gap or projection an audit gave before it was built (ratio = realized / projected, each row cited, run folders under ~/storage/boltbeam-runs). These rows rank nothing now (history, see KEYED ROWS). A new realized pair is a new row. z: the standard errors a difference must clear (the kernel ledger's checks use 3). calls: words in a host API call's name, per vendor, for the call counts the shape flags read. A row's `predicted` is the search/span-saving prediction (boltbeam span-saving: the stock run's measured trace wall minus the candidate's bench in-model time; in-model, so no factor applies to it) and `predicted_ratio` = realized / predicted. A span prediction needs no factor: on the R1-R3 batch (read after the method was written; the host-wait rule came after, moving R1 by 0.06 us) it predicted 0.193 ms a step against 0.180-0.193 realized, search-realization-20261119. projections: levers projected but never built or measured in the model; they hold no ratio and give no factor until realized. predictions: the registrations written before a candidate is measured: the candidate's hash (so a prediction and a realization row join on it), the pass and shape it was made at (`at`, PASS:SHAPE), predicted_ms_step, when it was registered, its source. A registration is never rewritten and stays after the measurement. historic: true marks one written after its measurement (region_gdn_gate and concat-rows: written into this record on 2026-11-20, after their sessions were measured): it is never counted blind, and its row says historic. A realization row with `candidate` is written from a session-ab record, in numbers: measured_ms_step (mean and 95% t interval over the pairs), turns [used, of], the prediction it was held against (predicted_for, predicted_at, predicted_ms_step, `prediction`: registered and when, or typed at measure time), realized_over_predicted, `artifact` (the sha256 of what ran) and `session` (the sha256 of the session record). Its key is (candidate, measured_at, session); a candidate sits under one class. When the prediction is for another candidate, pass or shape the row is `void`: the measurement stays, no ratio. `regressed`: the arm got slower. `ratio` (measured / projected_ms_step) is null without a projection and on a void row. KEYED ROWS (playbook gate 12; search/expected): `rows` are realization rows keyed by (family = the map's class, binding = the binding limit a measurement named, change = the kind of change, rung a-d); search/expected.expected() is min(now - floor, cp, the rows' predicted hi) over the kernels the binding covers x the factor range of the rows of exactly that key (measured / predicted, each row's range; a row's predicted names its frame: roofline_ceiling, run_readme_gap, or map_gap, the map's own gap for that scope, the frame realize-a takes going forward), E, U with no such row: never borrowed from another key. `bindings`: per family the binding limit, label M or D, with the measurement that names it and the kernels it covers (`kernels`: pattern, grid, phase; the rest of the class is U); a family absent here, or labelled U, has no measured binding (U). `binding_names` and `changes`: the words a key may use. The lever-class rows under `realization` above are history: no measurement named their binding (`binding: unmeasured`), so they calibrate no key. Rung (a) rows are written by `boltbeam realize-a` from region-timer results or CPU span counts.",
  "z": 3,
- "levers": {
-  "expert_routing": "fusion",
-  "kv_write": "fusion",
-  "small": "fusion",
-  "kv_stream": "memory",
-  "copies": "memory",
-  "sampling": "host",
-  "host": "host"
- },
  "realization": {
   "memory": [
    {
@@ -18,7 +9,8 @@
     "projected": "-13.9 s a session (decode -6.6 from the -0.89 ms a step screen, prefill -7.3)",
     "realized": "-13.8 s session wall [-26.9, -0.7], 3-pair confirm",
     "ratio": 0.99,
-    "source": "decode-floor-20261118/README.md:22,124 (projection); targets-20261117/TARGETS.md:167 (confirm, conversation-server-design-20261117/ab-OC5)"
+    "source": "decode-floor-20261118/README.md:22,124 (projection); targets-20261117/TARGETS.md:167 (confirm, conversation-server-design-20261117/ab-OC5)",
+    "binding": "unmeasured"
    }
   ],
   "fusion": [
@@ -33,7 +25,8 @@
      0.93,
      1.0
     ],
-    "realized_ms_step": "0.180-0.193 (D: 15.14 ms a step x g / (1 + g), g = +1.2 to +1.29%)"
+    "realized_ms_step": "0.180-0.193 (D: 15.14 ms a step x g / (1 + g), g = +1.2 to +1.29%)",
+    "binding": "unmeasured"
    },
    {
     "lever": "generated GDN gating region (region_gdn_gate: 2 gemvs + softplus + sigmoid, one launch for six; b12521 kernels module), 256k, turns 60-116",
@@ -82,7 +75,8 @@
     "regressed": false,
     "projected_ms_step": 0.355,
     "ratio": 0.67,
-    "source": "gdn-gate-live-20261119/confirm/session_ab.json (measured; artifact = the kernel's cubin); search-regions-20261119/README.md (projected: 0.33-0.38 ms a step from summed kernel times, midpoint 0.355)"
+    "source": "gdn-gate-live-20261119/confirm/session_ab.json (measured; artifact = the kernel's cubin); search-regions-20261119/README.md (projected: 0.33-0.38 ms a step from summed kernel times, midpoint 0.355)",
+    "binding": "unmeasured"
    }
   ],
   "kernel": [
@@ -93,7 +87,8 @@
     "ratio": 0.86,
     "source": "bf16-hc-kernels-20261115/README.md:151-153 (projection), :271 (realized)",
     "predicted": null,
-    "predicted_note": "no span prediction: the stock run's trace is not re-read (U, test: span-saving on bf16-hc-kernels-20261115's stock capture)"
+    "predicted_note": "no span prediction: the stock run's trace is not re-read (U, test: span-saving on bf16-hc-kernels-20261115's stock capture)",
+    "binding": "unmeasured"
    },
    {
     "lever": "sparse-split: multi-block mask build + compaction (kv/sparse-split), 240k",
@@ -102,7 +97,8 @@
     "realized": "-1.02 ms a step (screen: +10.9 tok/s at 3.29 tokens a step; confirm +11.8 [+5.1, +18.5])",
     "ratio": 0.97,
     "predicted_ratio": 1.0,
-    "source": "sparse-chain-20261119/README.md:121 (projection), :155 (realized); search-realization-20261119/span-sparse-split-Q.json (predicted)"
+    "source": "sparse-chain-20261119/README.md:121 (projection), :155 (realized); search-realization-20261119/span-sparse-split-Q.json (predicted)",
+    "binding": "unmeasured"
    },
    {
     "lever": "concat-rows: the non-contiguous concat launches by element count, not one block a row (b12521 kernels module), 256k, turns 60-116",
@@ -147,7 +143,8 @@
     "regressed": false,
     "projected_ms_step": null,
     "ratio": null,
-    "source": "concat-launch-shape-20261120/confirm/session_ab.json (measured; artifact = the concat.cu that ran, tree-next 7536ca9); the prediction is void for the decode step (hook-match-gate-20261120)"
+    "source": "concat-launch-shape-20261120/confirm/session_ab.json (measured; artifact = the concat.cu that ran, tree-next 7536ca9); the prediction is void for the decode step (hook-match-gate-20261120)",
+    "binding": "unmeasured"
    }
   ],
   "host": [
@@ -156,14 +153,16 @@
     "projected": "0.34-0.39 ms a step",
     "realized": "-0.119 ms a step [-0.42, +0.18], 6 pairs",
     "ratio": 0.33,
-    "source": "host-idle-a-20261118/README.md:37 (projection), :79 (realized)"
+    "source": "host-idle-a-20261118/README.md:37 (projection), :79 (realized)",
+    "binding": "unmeasured"
    },
    {
     "lever": "graph re-instantiation (memcpy2D kernel fix)",
     "projected": "0.09-0.29 ms a step (midpoint 0.19)",
     "realized": "-0.04 ms a step",
     "ratio": 0.21,
-    "source": "decode-notest-20261118/README.md:65 (projection), :76 (realized)"
+    "source": "decode-notest-20261118/README.md:65 (projection), :76 (realized)",
+    "binding": "unmeasured"
    }
   ]
  },
@@ -212,6 +211,391 @@
    "registered": "2026-11-20T02:54:00-05:00",
    "historic": true,
    "source": "concat-launch-shape-20261120/concatbench-2.json (bench at [13, 10240]: stock - rows = 3.77 us a spot x 35.9); the candidate is the 10-token prompt pass's concat (region-next/dryrun/out-h1-dump256, graph 1): the shape the bench was built from"
+  }
+ ],
+ "binding_names": [
+  "bandwidth",
+  "launch",
+  "block_structure",
+  "occupancy_latency",
+  "compute",
+  "critical_path",
+  "host",
+  "unmeasured"
+ ],
+ "changes": [
+  "launch_shape",
+  "order",
+  "decode",
+  "fusion_launch_only",
+  "fusion_work",
+  "memory",
+  "host"
+ ],
+ "bindings": {
+  "expert_matmul": {
+   "binding": "occupancy_latency",
+   "label": "M",
+   "covers": "gate/up of IQ2_S, IQ3_XXS and IQ3_S (mul_mat_vec_q_moe fused, about 1.5 of the class's 2.47 ms a step on P3N); the IQ4_NL down (0.95 ms, 63% of DRAM peak) is not this",
+   "source": "gen-expertfmt-20261124/README.md:78-97 (ncu, stock gate/up IQ2_S / IQ3_XXS / IQ3_S at T=4: DRAM 40-52% of peak, 76-85 registers cap residency at 5-6 blocks, achieved 36-43%, long scoreboard the lead stall); :200-235 (raising residency to 59-61% saved 1.9-2.5 us a call: the limit moved)",
+   "kernels": [
+    {"key": "mul_mat_vec_q_moe<(ggml_type)22,(int)2,(bool)1>|b32x4x1|g320x10x1", "phase": "verify", "what": "IQ2_S gate + up + GLU fused at T=4, the launch ncu read"},
+    {"key": "mul_mat_vec_q_moe<(ggml_type)18,(int)2,(bool)1>|b32x4x1|g320x10x1", "phase": "verify", "what": "IQ3_XXS gate + up + GLU fused at T=4, the launch ncu read"},
+    {"key": "mul_mat_vec_q_moe<(ggml_type)21,(int)2,(bool)1>|b32x4x1|g320x10x1", "phase": "verify", "what": "IQ3_S gate + up + GLU fused at T=4, the launch ncu read"}
+   ],
+   "scope_note": "kernel keys (workflow/kernel_keys) since ingest step 2; the scope before was the name pattern ^mul_mat_vec_q_moe at grid 320x10x1, which also held the IQ4_XS gate/up launch (ggml_type 23, about 0.03 ms a step on P3N) the ncu did not read: it is out of the scope now (its gap U)"
+  },
+  "small": {
+   "binding": "launch",
+   "label": "D",
+   "covers": "the per-boundary handoff a fusion removes; the kernels' own dependent work moves into the fused kernel",
+   "source": "fusion-span-20261124/README.md:25-28, :71-73 (D: near-empty in-pass kernels add F_t 0.42 us a launch traced, M; the untraced handoff F_u 0.12-0.42 is U, so the binding is derived; launch count x that cost)",
+   "kernels": [
+    {
+     "kernel": ".",
+     "what": "every small kernel: the span count read the whole class's launches"
+    }
+   ]
+  },
+  "dense_float": {
+   "binding": "unmeasured",
+   "label": "U",
+   "covers": "hc down (region_down_silu_c2r4u5, 0.80 of the class's 1.97 ms a step)",
+   "source": "block structure was named D (regiontimer-densefloat-20261124/README.md:89-93: 890 GB/s against stock mmf's 1,235 on 7.19 MB) and refuted cold by the lane-groups prototype (gen-lanegroups-20261124/README.md:55-59, :75-78: lane groups cut the warm time, not the cold; DRAM feed ~970 GB/s binds cold, not measured further). Test: ncu of c2r4u5 cold (DRAM %, L2, issue)"
+  }
+ },
+ "rows": [
+  {
+   "id": "densefloat-router-kproj-a-20261124",
+   "key": {
+    "family": "dense_float",
+    "binding": "unmeasured",
+    "change": "launch_shape",
+    "rung": "a"
+   },
+   "binding": {
+    "name": "launch",
+    "label": "E",
+    "source": "regiontimer-densefloat-20261124/README.md:16,20 (router, k_proj: latency / launch, ~1.5 us a call E from the trace's fastest generated GEMVs; not measured for these kernels)"
+   },
+   "change_by": "typed (ingest design step 5 computes it from the window)",
+   "predicted": {
+    "lo": 0.173,
+    "hi": 0.173,
+    "label": "E",
+    "source": "regiontimer-densefloat-20261124/README.md:16,20 (gap E: router 0.144 + k_proj 0.029 ms a step, now less a ~1.5 us latency floor); the class's ceilings, roofline-review-20261124 §5 #3 0.48 E and RANKING 1.10 D, are for all of dense float",
+    "what": "latency-floor gap of the two rows changed",
+    "frame": "run_readme_gap"
+   },
+   "hand_estimate": {
+    "lo": 0.12,
+    "hi": 0.17,
+    "label": "E",
+    "source": "regiontimer-densefloat-20261124/README.md:42-45 (H2 + H3, registered 8:01 AM 11-24)",
+    "words": "a hand estimate: kept beside the prediction, never its divisor"
+   },
+   "measured": {
+    "lo": 0.10314239412546158,
+    "hi": 0.12026880271732807,
+    "mid": 0.10580114541309221,
+    "label": "D",
+    "runs": [
+     0.10314239412546158,
+     0.10580114541309221,
+     0.12026880271732807,
+     0.10414078831672668
+    ],
+    "entries": [
+     "rt_router_c2r4u1=48",
+     "rt_kproj_c2r4u1=12"
+    ],
+    "noise_ms": 0.024319984018802712,
+    "noise": [
+     "ark_down_c2r4u5_self=60@ark_down_c2r4u5"
+    ],
+    "ids_distinct": "unrecorded",
+    "source": "boltbeam-runs/regiontimer-densefloat-20261124/screen.json, boltbeam-runs/regiontimer-densefloat-20261124/confirm-1.json, boltbeam-runs/regiontimer-densefloat-20261124/confirm-2.json, boltbeam-runs/regiontimer-densefloat-20261124/confirm-3.json"
+   },
+   "share_kept": [
+    0.5961988099737664,
+    0.695195391429642
+   ],
+   "fill": {
+    "kind": "default",
+    "note": "fill from README, unverified (the timer's record has no ids_distinct): the timer's default fill (floats uniform in [-2, 2)); dense float windows have no routing, so nothing engine-specific is missing (E)",
+    "unverified": false,
+    "verified": false
+   },
+   "run": "regiontimer-densefloat-20261124/README.md:94-110",
+   "note": "generated launch shapes (mmvf order kept) for router ffn_gate_inp and indexer.k_proj; README total 0.108 (0.101-0.120)",
+   "superseded_by": null
+  },
+  {
+   "id": "lanegroups-hcdown-a-20261124",
+   "key": {
+    "family": "dense_float",
+    "binding": "unmeasured",
+    "change": "launch_shape",
+    "rung": "a"
+   },
+   "binding": {
+    "name": "block_structure",
+    "label": "E",
+    "source": "regiontimer-densefloat-20261124/README.md:89-93 named it D (890 GB/s vs 1,235); gen-lanegroups-20261124/README.md:55-59, :75-78: warm only (M); cold, DRAM feed ~970 GB/s binds, not measured further"
+   },
+   "change_by": "typed (ingest design step 5 computes it from the window)",
+   "predicted": {
+    "lo": 0.35,
+    "hi": 0.35,
+    "label": "E",
+    "source": "roofline-review-20261124/README.md §3 (region_down_silu at ~6.1 us a launch, t0 + B / 1,707: 0.35 ms saved)",
+    "what": "a launch-structure target for hc down",
+    "frame": "roofline_ceiling"
+   },
+   "hand_estimate": {
+    "lo": 0.1,
+    "hi": 0.2,
+    "label": "E",
+    "source": "gen-lanegroups-20261124/README.md:19-22 (H1, registered before timing)",
+    "words": "a hand estimate: kept beside the prediction, never its divisor"
+   },
+   "measured": {
+    "lo": 0.04624959081411362,
+    "hi": 0.0754715393696512,
+    "mid": 0.06912868112946553,
+    "label": "D",
+    "runs": [
+     0.049094909677902795,
+     0.04624959081411362,
+     0.0754715393696512,
+     0.06912868112946553
+    ],
+    "entries": [
+     "lg_c2r2w2s4u10=97@ark_down_c2r4u5"
+    ],
+    "noise_ms": 0.03952430263161659,
+    "noise": [
+     "ark_down_c2r4u5_self=97@ark_down_c2r4u5"
+    ],
+    "ids_distinct": "unrecorded",
+    "source": "boltbeam-runs/gen-lanegroups-20261124/proto-screen3.json, boltbeam-runs/gen-lanegroups-20261124/proto-confirm-1.json, boltbeam-runs/gen-lanegroups-20261124/proto-confirm-2.json, boltbeam-runs/gen-lanegroups-20261124/proto-confirm-3.json"
+   },
+   "share_kept": [
+    0.13214168804032464,
+    0.2156329696275749
+   ],
+   "fill": {
+    "kind": "default",
+    "note": "fill from README, unverified (the timer's record has no ids_distinct): the timer's default fill; the window has no routing (E: nothing engine-specific missing)",
+    "unverified": false,
+    "verified": false
+   },
+   "run": "gen-lanegroups-20261124/README.md:51-79",
+   "note": "a hand-edited off-path prototype (cluster DSMEM combine): not buildable by the generator today; README's 0.054-0.065 is the ratio-method to median range, the per-run spread is wider",
+   "superseded_by": null
+  },
+  {
+   "id": "fusionspan-small-a-20261124",
+   "key": {
+    "family": "small",
+    "binding": "launch",
+    "change": "fusion_launch_only",
+    "rung": "a"
+   },
+   "binding": {
+    "name": "launch",
+    "label": "D",
+    "source": "fusion-span-20261124/README.md:25-28, :71-73 (D: near-empty in-pass kernels add F_t 0.42 us a launch traced, M; the untraced handoff F_u 0.12-0.42 is U; fusion removes only the per-boundary handoff)"
+   },
+   "change_by": "typed (ingest design step 5 computes it from the window)",
+   "predicted": {
+    "lo": 0.64,
+    "hi": 1.02,
+    "label": "E",
+    "source": "roofline-review-20261124/README.md §5 #1 (small kernels by fusion, launch-count floor at 0.38-0.65 us an empty kernel)",
+    "what": "the class's launch-count ceiling",
+    "frame": "roofline_ceiling"
+   },
+   "hand_estimate": {
+    "lo": 0.2,
+    "hi": 0.45,
+    "label": "E",
+    "source": "fusion-span-20261124/README.md:6-11 (H, registered 8:10 AM 11-24)",
+    "words": "a hand estimate: kept beside the prediction, never its divisor"
+   },
+   "measured": {
+    "lo": 0.07135058823529412,
+    "hi": 0.2655253434650455,
+    "mid": null,
+    "label": "D",
+    "runs": [
+     [
+      0.07135696048632215,
+      0.2655253434650455
+     ],
+     [
+      0.07135058823529412,
+      0.26195228291316525
+     ]
+    ],
+    "removed": [
+     594.6413373860181,
+     594.5882352941177
+    ],
+    "handoff_us": [
+     0.12,
+     0.42
+    ],
+    "noise_ms": null,
+    "source": "boltbeam-runs/fusion-span-20261124/finalQ.json, boltbeam-runs/fusion-span-20261124/finalR.json"
+   },
+   "share_kept": [
+    0.06995155709342561,
+    0.4148833491641336
+   ],
+   "fill": {
+    "kind": "default",
+    "note": "no timer: a CPU span count on the P3N trace (cap-Q, cap-R); untraced handoff F_u 0.12-0.42 us is U, so the range spans it",
+    "unverified": false,
+    "verified": null
+   },
+   "run": "fusion-span-20261124/README.md:62-73",
+   "note": "whole class, every run collapsed (595 launches a step removed); build-relevant subset (today + 2 axes) 0.044-0.157, calibrated 0.074 (README §4)",
+   "superseded_by": null
+  },
+  {
+   "id": "expertfmt-shipform-default-a-20261124",
+   "key": {
+    "family": "expert_matmul",
+    "binding": "occupancy_latency",
+    "change": "launch_shape",
+    "rung": "a"
+   },
+   "binding": {
+    "name": "occupancy_latency",
+    "label": "M",
+    "source": "gen-expertfmt-20261124/README.md:78-97 (ncu: DRAM 40-52% of peak, registers cap residency at 5-6 blocks, long scoreboard lead)"
+   },
+   "change_by": "typed (ingest design step 5 computes it from the window)",
+   "predicted": {
+    "lo": 0.37,
+    "hi": 0.44,
+    "label": "E",
+    "source": "roofline-review-20261124/README.md §4 (gate/up ceiling 0.37-0.44 ms, a bytes-only frame the ncu then refuted for this row)",
+    "what": "gate/up bytes-only ceiling",
+    "frame": "roofline_ceiling"
+   },
+   "hand_estimate": {
+    "lo": 0.07,
+    "hi": 0.12,
+    "label": "E",
+    "source": "gen-expertfmt-20261124/README.md:299-300 (HC3, registered 9:09 AM 11-24)",
+    "words": "a hand estimate: kept beside the prediction, never its divisor"
+   },
+   "measured": {
+    "lo": 0.10435132930676154,
+    "hi": 0.1117537578360902,
+    "mid": 0.1083458530760947,
+    "label": "D",
+    "runs": [
+     0.10435132930676154,
+     0.1117537578360902,
+     0.1083458530760947
+    ],
+    "entries": [
+     "IQ2_S:4:r1_lb256x4=20",
+     "IQ3_XXS:4:r1_lb256x4=17",
+     "IQ3_S:4:r1_lb256x4=10"
+    ],
+    "noise_ms": 0.02022396152218191,
+    "noise": [
+     "IQ2_S:4:ctl=20",
+     "IQ3_XXS:4:ctl=17",
+     "IQ3_S:4:ctl=10"
+    ],
+    "ids_distinct": "unrecorded",
+    "source": "gen-expertfmt-20261124/shipform/confirm-1.json, gen-expertfmt-20261124/shipform/confirm-2.json, gen-expertfmt-20261124/shipform/confirm-3.json"
+   },
+   "share_kept": [
+    0.2371621120608217,
+    0.30203718334078433
+   ],
+   "fill": {
+    "kind": "default",
+    "note": "fill from README, unverified (the timer's record has no ids_distinct): the timer's default ids: 40 distinct experts a launch; the engine's tokens share experts (24-28 pairs a launch, ncu DRAM bytes), so the stock arm is slower than traced and the saving larger",
+    "unverified": true,
+    "verified": false
+   },
+   "run": "gen-expertfmt-20261124/README.md:322-347",
+   "note": "engine patch to the stock fused gate/up kernel: rows_per_block 1 + __launch_bounds__(256, 4), keyed to IQ2_S / IQ3_XXS / IQ3_S fused launches; T=4; caveat: the IQ2_S control compile runs 0.25-0.67 us faster than stock (a wrapper artefact), so up to ~0.5 us of IQ2_S's saving a call may be the wrapper, not the change (README :333, :349)",
+   "superseded_by": "expertfmt-shipform-shared26-a-20261124"
+  },
+  {
+   "id": "expertfmt-shipform-shared26-a-20261124",
+   "key": {
+    "family": "expert_matmul",
+    "binding": "occupancy_latency",
+    "change": "launch_shape",
+    "rung": "a"
+   },
+   "binding": {
+    "name": "occupancy_latency",
+    "label": "M",
+    "source": "gen-expertfmt-20261124/README.md:78-97 (ncu: DRAM 40-52% of peak, registers cap residency at 5-6 blocks, long scoreboard lead)"
+   },
+   "change_by": "typed (ingest design step 5 computes it from the window)",
+   "predicted": {
+    "lo": 0.37,
+    "hi": 0.44,
+    "label": "E",
+    "source": "roofline-review-20261124/README.md §4 (gate/up ceiling 0.37-0.44 ms, a bytes-only frame the ncu then refuted for this row)",
+    "what": "gate/up bytes-only ceiling",
+    "frame": "roofline_ceiling"
+   },
+   "hand_estimate": {
+    "lo": 0.07,
+    "hi": 0.12,
+    "label": "E",
+    "source": "gen-expertfmt-20261124/README.md:299-300 (HC3, registered 9:09 AM 11-24)",
+    "words": "a hand estimate: kept beside the prediction, never its divisor"
+   },
+   "measured": {
+    "lo": 0.03783398121595383,
+    "hi": 0.04414706145014078,
+    "mid": 0.04074974358081812,
+    "label": "D",
+    "runs": [
+     0.03783398121595383,
+     0.04074974358081812,
+     0.04414706145014078
+    ],
+    "entries": [
+     "IQ2_S:4:r1_lb256x4=20",
+     "IQ3_XXS:4:r1_lb256x4=17",
+     "IQ3_S:4:r1_lb256x4=10"
+    ],
+    "noise_ms": 0.010368011891841828,
+    "noise": [
+     "IQ2_S:4:ctl=20",
+     "IQ3_XXS:4:ctl=17",
+     "IQ3_S:4:ctl=10"
+    ],
+    "ids_distinct": "unrecorded",
+    "source": "gen-expertfmt-20261124/shipform/real26-1.json, gen-expertfmt-20261124/shipform/real26-2.json, gen-expertfmt-20261124/shipform/real26-3.json"
+   },
+   "share_kept": [
+    0.08598632094534961,
+    0.11931638229767778
+   ],
+   "fill": {
+    "kind": "engine_like",
+    "note": "fill from README, unverified (the timer's record has no ids_distinct): BOLTBEAM_REGION_IDS_DISTINCT=26: 26 distinct experts over 10 slots x 4 tokens (D from ncu DRAM bytes, 24-28 pairs; E as a routing model, the real overlap is not recorded); stock times land within 1.2-1.7 us of the trace",
+    "unverified": true,
+    "verified": false
+   },
+   "run": "gen-expertfmt-20261124/README.md:340-352",
+   "note": "the same change on the closer fill: it replaces the default-fill row as calibration; caveat: the IQ2_S control compile runs 0.25-0.67 us faster than stock (a wrapper artefact), so up to ~0.5 us of IQ2_S's saving a call may be the wrapper, not the change (README :333, :349)",
+   "superseded_by": null
   }
  ]
 }

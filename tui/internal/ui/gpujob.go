@@ -26,40 +26,51 @@ type gpuStoppedMsg struct{ id, note string }
 // startGPUJob starts argv as job id on a free GPU (two measurements on one GPU would both be wrong); started is the
 // message that says it began.
 func (m Model) startGPUJob(id string, argv []string, started func(*jobs.Job) tea.Msg) tea.Cmd {
-	store, repo := m.store, m.client.Repo
 	return func() tea.Msg {
-		if live := gpuJobs(store); len(live) > 0 {
+		if live := gpuJobs(m.store); len(live) > 0 {
 			return noteMsg(strings.ReplaceAll(vocab.Measure.Busy, "{id}", live[0].ID))
 		}
-		job, err := store.Start(id, repo, argv)
-		if err != nil {
-			return noteMsg(strings.ReplaceAll(vocab.Measure.StartFailed, "{why}", err.Error()))
-		}
-		return started(&job)
+		return m.launchJob(id, argv, vocab.Measure.StartFailed, started)
 	}
 }
 
-// readGPUJob reads job id and its log; read is the message that carries them (a nil job: it never ran from here).
-func (m Model) readGPUJob(id string, read func(*jobs.Job, []string) tea.Msg) tea.Cmd {
+func (m Model) launchJob(id string, argv []string, failure string, started func(*jobs.Job) tea.Msg) tea.Msg {
+	job, err := m.store.Start(id, m.client.Repo, argv)
+	if err != nil {
+		return noteMsg(strings.ReplaceAll(failure, "{why}", err.Error()))
+	}
+	return started(&job)
+}
+
+func startedRun(job *jobs.Job) tea.Msg { return startedMsg(job.ID) }
+
+const startFailed = "Start failed: {why}"
+const stopFailed = "Stop failed: {why}"
+
+// readJob reads job id and up to limit log lines; read is the message that carries them (a nil job: it never ran from here).
+func (m Model) readJob(id string, limit int, read func(*jobs.Job, []string) tea.Msg) tea.Cmd {
 	store := m.store
 	return func() tea.Msg {
 		job, err := store.Status(id)
 		if err != nil {
 			return read(nil, nil)
 		}
-		lines, _ := store.Tail(id, 0)
+		lines, _ := store.Tail(id, limit)
 		return read(&job, lines)
 	}
 }
 
 // stopGPUJob sends Stop to job id; said is what the page says once it is sent.
 func (m Model) stopGPUJob(id, said string) tea.Cmd {
-	store := m.store
+	return m.stopJob(id, vocab.Measure.StopFailed, gpuStoppedMsg{id, said})
+}
+
+func (m Model) stopJob(id, failure string, stopped tea.Msg) tea.Cmd {
 	return func() tea.Msg {
-		if _, err := store.Stop(id); err != nil {
-			return noteMsg(strings.ReplaceAll(vocab.Measure.StopFailed, "{why}", err.Error()))
+		if _, err := m.store.Stop(id); err != nil {
+			return noteMsg(strings.ReplaceAll(failure, "{why}", err.Error()))
 		}
-		return gpuStoppedMsg{id, said}
+		return stopped
 	}
 }
 

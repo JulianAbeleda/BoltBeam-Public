@@ -283,10 +283,13 @@ def mtp_run(base:str, a, build:str | None, flags:list[str]) -> None:
   chat = lambda text: template_ids(base, [{"role": "user", "content": text}])  # noqa: E731
   ids = {p["id"]: chat(p["text"]) for p in json.loads(pathlib.Path(a.mtp_prompts).read_text())["prompts"]}
   memory = {"loaded": gpu_memory(a.memory_cmd)} if a.memory_cmd else None
-  generate(base, list(range(1000, 1064)), 32)  # load and warm
   messages, docs = long_prompts(a.long_corpus, a.long_tokens, lambda text: call(base, "/tokenize", {"content": text})["tokens"],
                                 lambda x: call(base, "/detokenize", {"tokens": x})["content"])
   long_ids, real = {d: chat(m) for d, m in messages.items()}, {**reference(docs, a.tokens), "end_ids": json.loads(a.end_ids)}  # the GGUF's, from the caller
+  need = max(map(len, [*ids.values(), *long_ids.values()])) + a.tokens
+  if need > a.allocation["per_slot"]:
+    raise SystemExit(f"the replay and output need {need} cells per slot, but /props reports {a.allocation['per_slot']}")
+  generate(base, list(range(1000, 1064)), 32)  # load and warm
   for depth, source in (("short", ids), ("long", long_ids)):
     for pid, prompt in source.items():
       cpu = quiet(a.quiet_s)
@@ -313,7 +316,7 @@ def mtp_run(base:str, a, build:str | None, flags:list[str]) -> None:
                         **({"first_token_ns": mark, "streamed": True, "unstreamed": control} if a.first_token_mark else {}),
                         "text": {"context": diversity(prompt, a.tokens), "reply": diversity(prompt[-a.tokens:] + reply, a.tokens)}, "reply_ids": reply}), flush=True)
   print(json.dumps({"engine": {"llama.cpp": build, "server": "llama-server", "k": a.k, "ctx_size": a.ctx_size, "flags": flags, "real_text": real,
-                               "residency": a.residency_read}}), flush=True)
+                               "residency": a.residency_read, "allocation": a.allocation}}), flush=True)
   if memory is not None:
     print(json.dumps({"memory": memory}), flush=True)
 
@@ -480,7 +483,7 @@ def main() -> int:
     signal.signal(sig, stop)
   signal.alarm(a.deadline_s)
   if a.fit_probe:
-    s = Server([a.server, "-m", a.model, "-np", str(a.slots), "-fitc", str(a.fit_probe), "-lv", str(PROBE_VERBOSITY), *json.loads(a.flags)], a.port, pathlib.Path(a.log), a.ready_s, a.pgid_file)
+    s = Server([a.server, "-m", a.model, "-np", str(a.slots), "-fitc", str(a.fit_probe), "-lv", str(PROBE_VERBOSITY), *json.loads(a.flags), "-fit", "on"], a.port, pathlib.Path(a.log), a.ready_s, a.pgid_file)
     print(json.dumps({"fit": fit_probe(s)}), flush=True)
     return 0
   argv = [a.server, "-m", a.model, "-c", str(a.ctx_size), "-np", str(a.slots), *json.loads(a.flags)]
@@ -492,8 +495,13 @@ def main() -> int:
     a.residency_read = probe_residency(argv, a)
   with Server(argv, a.port, pathlib.Path(a.log), a.ready_s, a.pgid_file, (a.k, a.ctx_size) if a.mtp_prompts else None) as s:
     the = call(s.base, "/tokenize", {"content": " the"})["tokens"][-1]
-    build = call(s.base, "/props").get("build_info")
+    props = call(s.base, "/props")
+    build = props.get("build_info")
     if a.mtp_prompts:
+      cells, slots = (props.get("default_generation_settings") or {}).get("n_ctx"), props.get("total_slots")
+      if not isinstance(cells, int) or not isinstance(slots, int) or cells < 1 or slots < 1 or cells * slots < a.ctx_size:
+        raise SystemExit(f"the requested allocation is {a.ctx_size}; /props reports n_ctx={cells}, total_slots={slots}: allocation unverified")
+      a.allocation = {"requested": a.ctx_size, "total": cells * slots, "per_slot": cells, "slots": slots, "source": "llama-server /props"}
       try:  # llama.cpp's own projection missing its target is a note on a failure, never a refusal: the GPU is read, not the projection
         mtp_run(s.base, a, build, json.loads(a.flags))
       except (OSError, http.client.HTTPException) as exc:  # the connection dropped: the log says why

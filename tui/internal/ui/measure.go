@@ -43,7 +43,7 @@ func sideWords(kind string) seam.MeasureWord {
 
 func (m Model) readSide() tea.Cmd {
 	id := m.f.Side.ID
-	return m.readGPUJob(id, func(j *jobs.Job, tail []string) tea.Msg { return sideJobMsg{id, j, tail} })
+	return m.readJob(id, 0, func(j *jobs.Job, tail []string) tea.Msg { return sideJobMsg{id, j, tail} })
 }
 
 func (m Model) startSide(kind string) tea.Cmd {

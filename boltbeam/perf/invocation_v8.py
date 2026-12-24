@@ -8,10 +8,11 @@ Falsification record for the deleted v2..v7: bench/mmq-invocation-v{2..7}-valida
 and docs/task_workflow/output/perf-model-verdict-record-20260731.md.
 """
 from __future__ import annotations
-import json,os,pathlib,tempfile
+from pathlib import Path
 from dataclasses import dataclass
 from typing import Any,Mapping
 from boltbeam.artifacts.base import sha256_json
+from boltbeam.perf._freeze import freeze_prediction
 
 def _q(x,q):
   x=sorted(map(float,x));p=(len(x)-1)*q;a=int(p);b=min(a+1,len(x)-1);return (x[a]+(x[b]-x[a])*(p-a))/1e6
@@ -55,18 +56,8 @@ def predict_invocation_v8(model:InvocationModelV8,direct:Mapping[str,Any],*,cand
     "phases_ms":phases,"total_host_ms":total,"uop_correction_ms":corr,"shared_fixed_applied_once":True,"device_time_excluded":True,"candidate_timing_used":False,"holdout_timing_used":False}
   return {**body,"prediction_id":sha256_json(body)}
 
-def freeze_invocation_v8(prediction:Mapping[str,Any],output:str|pathlib.Path):
+def freeze_invocation_v8(prediction:Mapping[str,Any],output:str|Path):
   if prediction.get("schema")!="boltbeam.mmq_invocation_prediction.v8" or prediction.get("candidate_timing_used") is not False or prediction.get("holdout_timing_used") is not False:raise ValueError("prediction is not holdout-clean")
-  body={"schema":"boltbeam.mmq_invocation_freeze.v8","prediction":dict(prediction),"frozen_before_invocation_holdout_read":True};out={**body,"freeze_id":sha256_json(body)};path=pathlib.Path(output)
-  if path.exists():raise FileExistsError(path)
-  fd,tmp=tempfile.mkstemp(prefix=f".{path.name}.",dir=path.parent)
-  try:
-    with os.fdopen(fd,"w") as f:json.dump(out,f,indent=2,sort_keys=True);f.write("\n")
-    os.replace(tmp,path)
-  except Exception:
-    try:os.unlink(tmp)
-    except FileNotFoundError:pass
-    raise
-  return out
+  return freeze_prediction(prediction, output, "boltbeam.mmq_invocation_freeze.v8", "frozen_before_invocation_holdout_read")
 
 __all__=["InvocationModelV8","fit_invocation_v8","freeze_invocation_v8","predict_invocation_v8"]

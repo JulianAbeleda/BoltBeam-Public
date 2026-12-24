@@ -130,21 +130,21 @@ def attach(rows:list[dict[str, Any]], launches:list[dict[str, Any]], adapted:str
 def cache_check(run:pathlib.Path, provider:str, adapted:str, backend:str, rows:list[dict[str, Any]]) -> None:
   """Run the timer once more under ncu and attach a cache_check to every measured row; "not checked" and why when
   the check cannot run or fails to."""
-  from boltbeam.profiler.ncu_counters import export_raw_csv, ncu_command
+  from boltbeam.profiler.ncu_counters import MEM_MAX, cap_failure, export_raw_csv, ncu_command
   why = unavailable(backend)
   if why is None:
     out = run / "ncu-cache-check"
     out.mkdir(exist_ok=True)
     sweep, tool = kernel_timer.FLUSH[backend]["kernel"], shutil.which("ncu") or "ncu"
     argv = ncu_command([sys.executable, "-m", "boltbeam.collectors.kernel_oracle", str(run), provider], out=str(out / "timer"),
-                       ncu=tool, sections=(), metrics=METRICS, cache_control="none",
+                       ncu=tool, sections=(), metrics=METRICS, cache_control="none", user_mem_max=MEM_MAX,
                        profile_from_start="on", kernel_name=f"regex:{adapted}|{sweep}|{kernel_timer.FLUSH[backend]['empty']}")
     proc = subprocess.run(argv, capture_output=True, text=True, timeout=7200, env={**os.environ, CHILD_ENV: "1"})
     (out / "ncu.log").write_text(proc.stdout + proc.stderr)
     if proc.returncode == 0 and (out / "timer.ncu-rep").exists():
       attach(rows, read_launches(export_raw_csv(out / "timer.ncu-rep", ncu=tool)), adapted, sweep)
       return
-    why = f"ncu exited {proc.returncode}; see {out / 'ncu.log'}"
+    why = cap_failure(proc.returncode, MEM_MAX, out / "ncu.log")
   for r in rows:
     if r.get("status") == "measured":
       r["cache_check"] = not_checked(why)

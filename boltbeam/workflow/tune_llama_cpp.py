@@ -21,7 +21,7 @@ from typing import Any, Callable
 from boltbeam import formats
 from boltbeam.collectors import capture_settings as cs
 from boltbeam.collectors.replay import flag_value
-from boltbeam.core.refused import Refused
+from boltbeam.core.refused import Refused, owner_rows
 from boltbeam.roofline import routing_profile as rp
 
 ENGINE = "llama.cpp"
@@ -56,9 +56,10 @@ FACTS = {"pin_in_build": "the build can pin host experts at load (LLAMA_WS_PIN_G
          "first_layers_expert_bytes": "the experts of the model's first N layers, by N (what --n-cpu-moe N keeps in host RAM)",
          "layer_expert_bytes": "each expert layer's experts in bytes, by layer (the GGUF tensor table: what -ot keeps in host RAM per layer)",
          "expert_layer_count": "the model's layers that hold routed experts",
-         "layer_reach": "per prompt chunk size, the share of each layer's experts a chunk reaches (a measured routing profile; None: uniform)",
+         "layer_reach": "per prompt chunk size, the share of each layer's experts a chunk reaches a forward (a measured routing profile, tokens independent; a looped layer's visits summed, so it can pass 1; None: uniform)",
          "layer_reach_source": "where the per-layer reach came from (a measured routing profile, or uniform routing assumed)",
          "draft_expert_bytes": "one routed expert of the draft head, its rows of every expert tensor and its router row (the draft file's tensors over its expert count)",
+         "draft_head_bytes": "the draft file's own output head (what it loads unless an on mod has it read the target's)",
          "draft_input_row_bytes": "the draft's input rows per batch token: the target's hidden state, every stream, in f32",
          "recurrent_state_bytes": "one sequence's recurrent state (the model's profile)",
          "model_context": "the context the model was trained to (the GGUF header's context_length)",
@@ -108,13 +109,15 @@ FACTS = {"pin_in_build": "the build can pin host experts at load (LLAMA_WS_PIN_G
          "think_budget_why": "why the thinking budget row is not set: the template names no such tag, or --flags give the budget",
          "kv_type_bytes": "bytes per element of each KV cache type this build takes (ggml's block layouts)",
          "kv_elems_per_token": "the KV cache's elements one token adds: K and V of the attended layers (the model's profile) and a sparse indexer's keys (the GGUF header; kv_shape)",
-         "draft_kv_elems_per_token": "those the draft head adds: its layers at the model's elements per attended layer",
+         "draft_kv_elems_per_token": "those the draft head adds: an MTP head's layers at the model's elements per attended layer, a block head's own attended layers",
+         "draft_block": "the most one pass of a block draft head drafts (its header's block less its kind's; 0 for any other head)", "draft_block_why": "where the block came from", "draft_kind": "the draft head's kind: mtp, or a block head's (kernel_registry.json llama.cpp decode.block_draft.kinds)", "draft_spec_type": "the --spec-type for the head's kind (engines.llama.cpp.draft.types)", "draft_window_cell_elems": "a block head's windowed layers' K and V elements per cell of its window (0 for none)", "draft_window": "a block head's window, in cells (its header's sliding_window)", "draft_feature_row_bytes": "a block head's target-feature buffer per batch token: its target layers x the target's hidden width, f32 (0 for none)", "batch_default": "the -b the command runs: --flags' (any spelling), else llama-server's default", "swa_pad": "the cells a windowed KV cache is padded to (engines.llama.cpp.draft.swa_pad)", "draft_ks": "a block head's counts the memory fit may choose: none and its block (none when --flags give one)", "draft_kv_flag": "--flags' draft K cache type (-ctkd, any spelling), '' when unset", "kv_from_flags": "--flags give the target's K cache type", "logit_bytes": "a logit's bytes: f32 (ggml_mul_mat's output type)", "draft_logit_rows": "the rows of the output head the draft's logits come from: its own, else the target's (padding included)", "draft_ubatch": "--flags' draft n_ubatch (--spec-draft-n-ubatch), 0 when unset: the target's",
          "draft_weight_bytes": "the draft head's file as it sits on the GPU: its tensors less the host-RAM input tables, and less its output head when the draft reads the target's",
          "mtp_ks": "the draft counts the memory fit may choose: none and each one measured, when a measured one is used",
          "mtp_gains": "each measured draft count's speed over no draft (at the pick's depth, else the nearest it was measured at)",
          "mtp_gain_words": "where each of those speeds was measured, in words",
          "model_file_bytes": "the model's GGUF files on disk, every shard: what the engine maps when it maps the model",
          "load_none_ram_bytes": "what --load-mode none reads into RAM at load: the host experts and the host tables it does not leave mapped (engines.llama.cpp.load_none)",
+         "load_modes": "the values this build's -lm takes (its --help)", "job_room_bytes": "the host memory a server started here may be charged: the least room of the limited cgroups above this one and MemAvailable (cache_state.limits)",
          "ckpt_pool_bytes": "the pinned context-checkpoint pool of the ckpt-pinned mod: checkpoints + 1 buffers of one slot's recurrent state (an estimate); 0 when the build lacks the mod"}
 NAMES = re.compile(rb"(?:LLAMA|GGML)_[A-Z0-9_]{2,}")  # getenv literals in the build
 READ_FROM = "llama.cpp b12257-19-g7592b61d3 (2026-11-10)"  # the build LITERALS and FA_KERNELS were read from: a later build that renames them reads as lacking them, said
@@ -140,6 +143,19 @@ def machine_figures(chip:str | None, l3_mib:float | None = None) -> tuple[dict[s
   return got, tuple(how)
 
 
+def _target_indexer(header):
+  """Select target blocks with the same exclusion as the weight ledger and GGUF profile."""
+  from boltbeam.profile.weight_ledger import draft_blocks
+  meta=header["meta"]
+  arch=meta.get("general.architecture")
+  drafts=draft_blocks(meta,arch)
+  keys={n.split(".indexer.k_proj.")[0] for n,_,_ in header["tensors"] if ".indexer.k_proj." in n and not n.startswith(drafts)}
+  ratios=meta.get(f"{arch}.attention.compress_ratios") or []
+  if ratios and meta.get(f"{arch}.nextn_predict_layers") and not meta.get(f"{arch}.block_count"):  # no silent all-ratios
+    raise ValueError(f"missing {arch}.block_count: the target's compress ratios cannot be told from the next-token blocks'")
+  return len(keys),ratios[:int(meta[f"{arch}.block_count"])-len(drafts)] if ratios and meta.get(f"{arch}.block_count") else ratios
+
+
 def kv_stream_fit(header:dict[str, Any]) -> tuple[int, str]:
   """The layers the kv-stream mod streams and, when none, why: the sparse-attention layers with pooled keys the header
   shows (compress ratios above 0 beside indexer key tensors), then the rest of the shape the mod's own gate reads
@@ -148,9 +164,8 @@ def kv_stream_fit(header:dict[str, Any]) -> tuple[int, str]:
   from boltbeam.report.plain import words
   from boltbeam.workflow import mods
   w, meta = words()["tune_llama_cpp"], header["meta"]
-  arch = meta.get("general.architecture")
-  keys = any(".indexer.k_proj." in n for n, _, _ in header["tensors"])
-  n = sum(1 for r in (meta.get(f"{arch}.attention.compress_ratios") or [])[:int(meta.get(f"{arch}.block_count") or 0)] if (r or 0) > 0) if keys else 0
+  keys,ratios=_target_indexer(header)
+  n = sum(1 for r in ratios if (r or 0)>0) if keys else 0
   if n and (why := mods.shape_why(ENGINE, "kv-stream", model_shape(header, 0, False))):
     return 0, w["kv_stream_gate"].format(n=n, why=why)
   return n, "" if n else w["kv_stream_shape"]
@@ -199,6 +214,7 @@ def detect(server:str | pathlib.Path | None) -> dict[str, Any]:
   seen, names, libs, where, fa = set(), set(), [], {}, set()
   from boltbeam.workflow import mods
   marks = {m["marker"]: m["marker"].encode() for m in mods.mods(ENGINE) if m.get("marker") and not NAMES.fullmatch(m["marker"].encode())}  # a mod known by a message, not a getenv name
+  marks |= {c: c.encode() for v in mods.index().get("versions", []) if v["engine"] == ENGINE and (c := v["base"].get("commit"))}  # the base commit a build was configured with (apply row commit_cmake): which version it is (mods.found)
   for f in files:
     r = f.resolve()
     if r in seen:
@@ -209,7 +225,7 @@ def detect(server:str | pathlib.Path | None) -> dict[str, Any]:
       with open(r, "rb") as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as mm:
         for m in NAMES.finditer(mm):
           where.setdefault(m.group().decode(), f.name)
-        for name, lit in {**LITERALS, **marks}.items():
+        for name, lit in {**{t: b"\0" + t.encode() + b"\0" for t in _row()["draft"]["types"].values()}, **LITERALS, **marks}.items():  # a draft type's name in common/speculative.cpp:72-80's table
           if mm.find(lit) >= 0:
             where.setdefault(name, f.name)
         fa |= fa_kernel_types(mm)
@@ -283,18 +299,25 @@ def help_choices(text:str, flag:str) -> list[str]:
 # --- the facts ---------------------------------------------------------------------------------------------------------
 
 def expert_layers(source:str | pathlib.Path) -> dict[str, Any]:
-  """Expert bytes per layer in layer order and the experts per layer, from the GGUF tensor table (0 for a dense model)."""
-  from boltbeam.profile.decode_roles import decode_roofline_inventory_from_gguf
+  """Expert bytes per layer in layer order and the experts per layer, from the GGUF tensor table (0 for a dense model). A
+  next-token block (weight_ledger.draft_blocks: the header's nextn_predict_layers, which the engine without a draft never
+  runs) is no expert layer of the model, the same exclusion as the weight ledger's."""
+  from boltbeam.profile.decode_roles import decode_roofline_inventory_from_gguf, read_gguf_metadata
+  from boltbeam.profile.weight_ledger import WeightLedgerError, draft_blocks
   p = pathlib.Path(source).expanduser()
   try:
     inv = decode_roofline_inventory_from_gguf(p)
+    kv = read_gguf_metadata(p)[0]
+    aux = draft_blocks(kv, kv.get("general.architecture"))
+  except WeightLedgerError as exc:  # the table was read; a fact it needs is missing or malformed: said by name
+    raise Refused(f"{p.name}: {exc}") from exc
   except (OSError, ValueError) as exc:
     raise Refused(f"{p.name}: its GGUF tensor table could not be read (the file is missing, cut short or not a GGUF)") from exc
   per: dict[int, int] = {}
   tensors: list[tuple[int, int]] = []  # (layer, bytes) of each expert tensor: a slot holds one
   n = used = ff = 0
   for t in inv["tensors"]:
-    if t.get("n_expert"):
+    if t.get("n_expert") and not t["tensor_name"].startswith(aux or ("\0",)):
       layer = int(t["tensor_name"].split(".")[1])
       size = t["packed_weight_bytes"] * t["n_expert"] // t["experts_read"]
       per[layer] = per.get(layer, 0) + size
@@ -322,9 +345,11 @@ def kv_shape(profile:dict[str, Any], header:dict[str, Any]) -> dict[str, Any]:
   from boltbeam.roofline import prefill_work as pw
   meta, arch = header["meta"], header["meta"].get("general.architecture")
   attn = pw.kv_bytes_per_token(profile, element_bytes=1) or 0.0
-  layers = pw.attention_layer_count(profile)
-  idx_layers = sum(1 for n, _, _ in header["tensors"] if ".indexer.k_proj." in n)
-  ratio = max((r or 0 for r in (meta.get(f"{arch}.attention.compress_ratios") or [])), default=0)
+  layers = pw.kv_slot_count(profile)
+  idx_layers,ratios=_target_indexer(header)
+  ratio = max((r or 0 for r in ratios), default=0)
+  if idx_layers and not meta.get(f"{arch}.attention.indexer.key_length"):
+    raise ValueError(f"missing {arch}.attention.indexer.key_length for target indexer")
   idx = idx_layers * int(meta.get(f"{arch}.attention.indexer.key_length") or 0)
   kpool = ratio > 1 and idx > 0
   row = memory_facts({"attn": attn, "idx": idx, "kpool": kpool, "ratio": ratio, "dequant": 0.0}, kv_type="f16", backend=None)
@@ -348,10 +373,12 @@ def server_slots(host:dict[str, Any], extra:list[Any] | None) -> int | None:
 def model_shape(header:dict[str, Any], experts:int, host_experts:bool, draft:bool = True, kv_type:str = "q8_0", slots:int | None = None) -> dict[str, Any]:
   """What a mod's needs read (data/mod_shapes.json) from a header and the command (draft, kv_type: set once read; slots:
   the server slots, which a row's slots reads)."""
+  from boltbeam.workflow.min_memory import one  # a per-layer list as one value (or None): a row divides head counts
   meta, arch = header["meta"], header["meta"].get("general.architecture")
   has = lambda part: any(part in n for n, _, _ in header["tensors"])  # noqa: E731
-  return {"arch": arch, "indexer": has(".indexer.k_proj."), "pool_ratio": max((r or 0 for r in meta.get(f"{arch}.attention.compress_ratios") or []), default=0),
-          **{k: meta.get(f"{arch}.attention.{k}") for k in ("key_length", "value_length", "head_count", "head_count_kv")},
+  keys,ratios=_target_indexer(header)
+  return {"arch": arch, "indexer": bool(keys), "pool_ratio": max((r or 0 for r in ratios), default=0),
+          **{k: one(meta.get(f"{arch}.attention.{k}")) for k in ("key_length", "value_length", "head_count", "head_count_kv")},
           "top_k": meta.get(f"{arch}.attention.indexer.top_k"), "experts": experts,
           "host_experts": host_experts, "recurrent": has(".ssm_out."), "per_layer_embedding": has(_row()["per_layer_table"]),
           "draft": draft, "kv_type": kv_type, "slots": slots}
@@ -399,7 +426,7 @@ def kv_split_points(shape:dict[str, Any], q:int, units:int | None, lds:int | Non
                                  f"{resident} resident blocks ({units} SMs): stock runs {stock} blocks ({stock / tiles:g} a tile)")
 
 
-def mods_on(b:dict[str, Any], shape:dict[str, Any] | None = None) -> list[str]:
+def mods_on(b:dict[str, Any], shape:dict[str, Any] | None = None, env:dict[str, str] | None = None) -> list[str]:
   """The mods a run of the command has on, by name: the build has the mod (its marker is compiled in) and its switch is
   set, as a run on a modded build sets it (mods.run_env of its record, or of its mods found by their markers: mods.found)
   or in this environment, at its on value, and the model shows the shape its code needs (shape: mods.shape_why; a mod
@@ -407,7 +434,7 @@ def mods_on(b:dict[str, Any], shape:dict[str, Any] | None = None) -> list[str]:
   by default (switch unset) reads as off: the conservative side, it is charged the stock path's memory."""
   import os
   from boltbeam.workflow import mods
-  feats, env = set(b.get("features") or {}), {**mods.run_env(mods.found(ENGINE, b.get("build"), b.get("features")) or {}), **os.environ}
+  feats, env = set(b.get("features") or {}), {**mods.run_env(mods.found(ENGINE, b.get("build"), b.get("features")) or {}), **(os.environ if env is None else env)}
   return list(dict.fromkeys(m["name"] for m in mods.mods(ENGINE) if m.get("marker") in feats and (sw := mods.switch(m)) in env  # once a name: versions share it
           and (env[sw] == mods.run_on(m) if mods.run_on(m) else env[sw] not in ("", "0"))
           and not mods.shape_why(ENGINE, m["name"], shape)))  # a value-valued switch (a path): set and not 0
@@ -444,7 +471,7 @@ def load_facts(profile:dict[str, Any], header:dict[str, Any], ex:dict[str, Any],
   """The facts llama.cpp's after_load formula (data/engine_knobs.json engines.llama.cpp.after_load) reads from the model
   and the command, besides the GPU's memory and the weights on the card: the one source tune's memory fit and the
   Recommended setup's context both read. kv_cache_bytes: the cells at the KV type, a quantized type's dequant copy (on a
-  backend that makes one) and each slot's recurrent state; the expert shapes (ex: expert_layers) the compute buffer's
+  backend that makes one), each slot's recurrent state and the windowed slots' fixed cells (pw.window_kv_bytes); the expert shapes (ex: expert_layers) the compute buffer's
   chunk term reads. mods: the mods the command runs with on (mods_on), whose memory rows replace the stock path's terms."""
   from boltbeam.roofline import prefill_work as pw
   block = (formats.row(formats.canonical(kv_type)) or {"block": (1, 2)})["block"]
@@ -452,7 +479,7 @@ def load_facts(profile:dict[str, Any], header:dict[str, Any], ex:dict[str, Any],
   dequant = f[f"{NS}.kv_dequant_bytes"]
   return {**{k: v for k, v in f.items() if k != f"{NS}.kv_type"},
           f"{NS}.kv_cache_bytes": int(context * (f[f"{NS}.kv_elems_per_token"] * block[1] / block[0] + (dequant if block[0] > 1 else 0))
-                                      + (pw.recurrent_state_bytes(profile) or 0) * slots),
+                                      + (pw.recurrent_state_bytes(profile) or 0) * slots + pw.window_kv_bytes(profile, context, block[1] / block[0], chunk, slots)),
           f"{NS}.chunk_tokens": chunk, f"{NS}.experts_used": ex.get("experts_used"), f"{NS}.expert_ffn": ex.get("expert_ffn"),
           f"{NS}.hidden_size": int(profile["hidden_size"]) if profile.get("hidden_size") else None, "context_tokens": context}
 
@@ -701,8 +728,11 @@ def facts(model:str, host:dict[str, Any], b:dict[str, Any], options:dict[str, An
   out[f"{NS}.mods_on"] = on
   dr, dsrc = decode_facts(model, host, b, {**options, "mods": on}, tabs, header=header)
   out |= dr
+  if options.get("draft") and dr[f"{NS}.mtp_head"] and not dr["model_draft_layers"]:  # a draft that declares no draft layers is no MTP head: said, never dropped silently
+    notes.append(w["draft_block"].format(draft=dr[f"{NS}.mtp_head"], kind=dr[f"{NS}.draft_kind"], why=dr[f"{NS}.draft_block_why"], n=dr[f"{NS}.draft_block"], ngld=_row()["draft"]["gpu_layers"])
+                 if dr[f"{NS}.draft_block"] else w["draft_not_mtp"].format(draft=dr[f"{NS}.mtp_head"], arch=header_of(dr[f"{NS}.mtp_head"])["meta"].get("general.architecture")))
   if not shared:  # the KV it sizes is at the type the command starts from: the Recommended setup's, else the build's own (decode_facts)
-    kv_type = dr[f"{NS}.kv_setup"] or dr[f"{NS}.kv_default"]
+    kv_type = tune.given(_flag_of("kv_default"), out, ENGINE) or dr[f"{NS}.kv_setup"] or dr[f"{NS}.kv_default"]  # the type the command runs: --flags' (any spelling), the setup's, the build's
     vr, vsrc = slot_facts(model, ex, tabs, host, in_ram=in_ram, host_experts=host_experts, plan=plan, options={"ggml_backend": gpu_backend(b), **options, "mods": on},
                           kv=kv_type, header=header)
     out |= vr
@@ -758,6 +788,7 @@ def placed_facts(model:str, host_experts:float, features=None, *, tabs:dict[str,
       out[f"{NS}.load_none_ram_bytes"] = int(host_experts + sum(t["bytes"] - t["lazy_bytes"] for t in ts))
   except Exception as exc:  # noqa: BLE001
     src[f"{NS}.model_file_bytes"] += f"; not read: {type(exc).__name__}: {exc}"
+  out[f"{NS}.job_room_bytes"], src[f"{NS}.job_room_bytes"] = job_room()
   if out[f"{NS}.ckpt_pool_bytes"] is None:
     try:  # a model with no recurrent state may still checkpoint (sliding-window attention): unknown, not 0
       state = pw.recurrent_state_bytes(profile or profile_from_model(model, None).to_json())
@@ -770,6 +801,15 @@ def placed_facts(model:str, host_experts:float, features=None, *, tabs:dict[str,
     except Exception as exc:  # noqa: BLE001
       src[f"{NS}.ckpt_pool_bytes"] += f"; not read: {type(exc).__name__}: {exc}"
   return out, src
+
+
+def job_room() -> tuple[int | None, str]:
+  """The host memory a server started from here may be charged (bytes), its source: the least room of the limited cgroups above this process's own (cache_state.headroom's rule) and MemAvailable."""
+  from boltbeam.collectors import cache_state as cs
+  from boltbeam.target.host import memory
+  cg, avail = cs.probe_cgroup([]), memory().get("available_bytes")
+  rooms = [((r["limit_mib"] - r["current_mib"] + (r.get("inactive_file_mib") or 0)) * 2**20, f"{r['path']} room") for r in (cs.limits(cg) if cg else []) if r["path"] != cg and r.get("limit_mib") is not None] + ([(avail, "MemAvailable")] if avail else [])
+  return (int(min(rooms)[0]), min(rooms)[1] + " (cache_state.limits, /proc/meminfo)") if rooms else (None, "no cgroup limit or MemAvailable read")
 
 
 def spend_facts(ex:dict[str, Any], profile:dict[str, Any] | None, header:dict[str, Any], head:str | None,
@@ -786,19 +826,61 @@ def spend_facts(ex:dict[str, Any], profile:dict[str, Any] | None, header:dict[st
   streams = int(meta.get(f"{arch}.hyper_connection.count") or 1)
   reach = None
   if routing and routing.get("layers"):
-    order = [r["layer"] for r in routing["layers"]]
+    order = list(dict.fromkeys(r["layer"] for r in routing["layers"]))  # one figure a layer: a looped layer's visits summed (rp.reached)
     reach = {w: {l: x / routing["n_expert"] for l, x in zip(order, rp.reached(routing, w))} for w in rp.CHUNKS}
   out = {f"{NS}.first_layers_expert_bytes": first, f"{NS}.layer_expert_bytes": dict(zip(ids, per)), f"{NS}.expert_layer_count": len(ids),
          f"{NS}.layer_reach": reach, f"{NS}.layer_reach_source": rp.words(routing) if routing else rp.UNIFORM,
          f"{NS}.recurrent_state_bytes": (pw.recurrent_state_bytes(profile) if profile else None),
          f"{NS}.draft_input_row_bytes": 4 * int(profile["hidden_size"]) * streams if profile and profile.get("hidden_size") else None,
          f"{NS}.draft_expert_bytes": None, f"{NS}.model_context": meta.get(f"{arch}.context_length"),
-         f"{NS}.kv_layer_elems": (pw.kv_bytes_per_token(profile, element_bytes=1) or 0) / max(pw.attention_layer_count(profile) or 0, 1) if profile else None,
+         f"{NS}.kv_layer_elems": (pw.kv_bytes_per_token(profile, element_bytes=1) or 0) / max(pw.kv_slot_count(profile) or 0, 1) if profile else None,
          **dict(zip((f"{NS}.kv_stream_layers", f"{NS}.kv_stream_why"), kv_stream_fit(header)))}
   out[f"{NS}.draft_plane_bytes"] = (out[f"{NS}.recurrent_state_bytes"] or 0) if profile else None
+  out[f"{NS}.draft_head_bytes"] = draft_parts(pathlib.Path(head))[1].get("head", 0) if head else None
   if head:
     out[f"{NS}.draft_expert_bytes"] = draft_expert_bytes(pathlib.Path(head))
   return out
+
+
+def block_head(head:pathlib.Path, hidden:int | None) -> dict[str, Any]:
+  """A block draft head (the DFlash family): its kind and the most one pass drafts, as session-map counts it
+  (kernel_ledger.draft_row over the decode row's block_draft rows: the header's <arch>.<meta> less the kind's own; the
+  engine clamps an asked count to it, common/speculative.cpp:1080-1086), its own KV cache's elements
+  (engines.llama.cpp.draft.block_memory): per token, its attended layers; per cell of its window, its windowed layers;
+  and the target-feature buffer's bytes a batch token (its target layers x the target's hidden width, f32).
+  {} for a head that states no block."""
+  from boltbeam.collectors import time_budget as tb
+  from boltbeam.profile.loaders import profile_from_model
+  from boltbeam.roofline import prefill_work as pw
+  from boltbeam.workflow import kernel_ledger as kl, offload
+  row, h = tb.decode_row(ENGINE) or {}, offload.header_table(str(head))
+  key = f"{(arch := h['meta'].get('general.architecture'))}.{(row.get('block_draft') or {}).get('meta')}"
+  if (size := h["meta"].get(key)) is None or not (most := kl.draft_row(row, h, int(size))).get("block"):
+    return {}
+  att = ((prof := profile_from_model(str(head), None).to_json()).get("metadata") or {}).get("attention") or {}
+  return {"kind": most["draft_kind"], "block": most["block"],
+          "why": f"the draft header's {key} {int(size)}, a {most['draft_kind']} head: kernel_registry.json llama.cpp decode.block_draft",
+          "kv_elems_per_token": pw.kv_bytes_per_token(prof, element_bytes=1) or 0,
+          "window_cell_elems": pw.window_kv_bytes(prof, 1, 1), "window": int(att.get("sliding_window") or 0),
+          "feature_row_bytes": formats.elem_bytes("F32") * len(h["meta"].get(f"{arch}.{_row()['draft']['feature_meta']}") or []) * int(hidden or 0)}
+
+
+def kv_types_given(given:dict[str, str], kinds:list[str], w:dict[str, Any], text:str = "") -> list[list[str | None]]:
+  """Each kv_pairs pair's types as --flags give them (None: not given). Refused: K and V (or the draft's) of two types, one
+  alone (the other at the build's --help default), or a type the build does not take (its --help and flash attention kernels)."""
+  pairs = [[next((given[n] for n in names if n in given), None) for names in pair] for pair in _row()["kv_pairs"]]
+  for pair, got in zip(_row()["kv_pairs"], pairs):
+    if got[0] != got[1] or (kinds and any(t is not None and t not in kinds for t in got)):  # no --help read: the types are not checked
+      raise Refused(w["kv_given"].format(flags=" / ".join(names[0] for names in pair), kinds=", ".join(kinds), got=" / ".join(
+        t or w["kv_not_given"].format(default=help_default(text, names[0]) or w["kv_default_unread"]) for t, names in zip(got, pair))))
+  return pairs
+
+
+def head_rows(table:dict[str, Any]) -> int:
+  """The rows of a header's output head (min_memory.kind "head"): the logits a forward over it writes per output, padding
+  included; 0 when it has none (a draft that reads the target's)."""
+  from boltbeam.workflow import min_memory
+  return next((int(d[-1]) for n, d, _ in table.get("tensors") or [] if min_memory.kind(n, list(d)) == "head"), 0)
 
 
 def draft_expert_bytes(head:pathlib.Path) -> float | None:
@@ -837,10 +919,38 @@ def _profile(model:str) -> dict[str, Any] | None:
     return None
 
 
-def draft_on_card(head:pathlib.Path, mods:list[str] | tuple = ()) -> int:
-  """The draft head file's tensors on the GPU: every tensor less the input tables llama.cpp keeps in host RAM
-  (recommend.HOST_ONLY), and less its output head when an on mod has the draft read the target's (a mod_memory row
-  setting draft_head_shared)."""
+def run_headers(argv:list[str], env:dict[str, str], program:str | None) -> dict[str, Any]:
+  """The header tables a recorded server run read, for session-map when --model / --draft are not given: the model
+  file's (the command's model flag, engine_adapters.json vram_map.identity) and the draft head's GGUF headers
+  (offload.header_table), the draft's output head dropped when a mod the run had on has the draft read the target's
+  (a mod_memory row setting draft_head_shared; mods_on over the program's build, read without running it, and the run's
+  own environment). {main, draft, said: [where each came from]}; a table is None when the command names no such file."""
+  from boltbeam.workflow.min_memory import kind
+  from boltbeam.workflow.offload import header_table
+  from boltbeam.collectors.load_probe import ADAPTERS
+  ident = owner_rows(ADAPTERS)["engines"][ENGINE]["vram_map"]["identity"]
+  model, draft = flag_value(list(argv), tuple(ident["model"])), flag_value(list(argv), tuple(ident["draft"]))
+  out:dict[str, Any] = {"main": None, "draft": None, "said": []}
+  if model:
+    out["main"] = header_table(model)
+    out["said"].append(f"main header: {model} (the run's {ident['model'][0]})")
+  if draft:
+    t, on = header_table(draft), mods_on(detect(program), env={k: v for k, v in env.items() if v is not None}) if program else []
+    shared = memory_facts({"attn": 0.0, "idx": 0, "kpool": False, "ratio": 0, "dequant": 0.0}, kv_type="f16", backend=None, mods=on)[f"{NS}.draft_head_shared"]
+    if shared:
+      t = {**t, "tensors": [x for x in t["tensors"] if kind(x[0], list(x[1])) != "head"]}
+    out["draft"] = t
+    out["said"].append(f"draft header: {draft} (the run's {ident['draft'][0]})" + ("; its output head dropped: an on mod has the draft read the target's (" + ", ".join(m for m in on if f"{NS}.draft_head_shared" in
+                        ((_row()["mod_memory"]["rows"].get(m) or {}).get("sets") or {})) + ")" if shared else
+                       "; no draft head tensor: ledger uses the target projection" if not any(kind(x[0],list(x[1]))=="head" for x in t["tensors"]) else
+                       "; its own output head kept: no on mod shares the target's" if program else "; the build was not read (no program): its own output head kept")
+                       + " (judged on the record's switches and the program as it is on disk now)")
+  return out
+
+
+def draft_parts(head:pathlib.Path) -> tuple[int, dict[str, int]]:
+  """A draft file's tensor bytes and their split by kind (host: the input tables llama.cpp keeps in host RAM,
+  recommend.HOST_ONLY; head: its output head; the rest by min_memory.kind)."""
   from boltbeam.profile import gguf
   from boltbeam.workflow.min_memory import kind
   from boltbeam.workflow.recommend import HOST_ONLY
@@ -851,6 +961,13 @@ def draft_on_card(head:pathlib.Path, mods:list[str] | tuple = ()) -> int:
   for (o, name, dims), nxt in zip(offs, [o for o, *_ in offs[1:]] + [size]):
     k = "host" if name.split(".")[0] in HOST_ONLY else kind(name, list(dims))
     by[k] = by.get(k, 0) + nxt - o
+  return size, by
+
+
+def draft_on_card(head:pathlib.Path, mods:list[str] | tuple = ()) -> int:
+  """The draft head file's tensors on the GPU: every tensor less the host tables, and less its output head when an on
+  mod has the draft read the target's (a mod_memory row setting draft_head_shared)."""
+  size, by = draft_parts(head)
   shared = memory_facts({"attn": 0.0, "idx": 0, "kpool": False, "ratio": 0, "dequant": 0.0}, kv_type="f16", backend=None, mods=mods)[f"{NS}.draft_head_shared"]
   return int(size - by.get("host", 0) - (by.get("head", 0) if shared else 0))
 
@@ -890,12 +1007,13 @@ def decode_facts(model:str, host:dict[str, Any], b:dict[str, Any], options:dict[
   from boltbeam.collectors import llama_mtp
   from boltbeam.profile import gguf
   from boltbeam.report.plain import words
-  from boltbeam.workflow import recommend as rec
+  from boltbeam.workflow import recommend as rec, tune
   w = words()["tune_llama_cpp"]
   text = options["help"] if "help" in options else build_help(b["build"])
   said = "llama-server --help" if text else "llama-server --help did not answer"
   kv_flag, fa_flag, t_flag, sm_flag = (_flag_of(x) for x in ("kv_default", "fa_default", "threads_default", "split_default"))
-  np, dk = (flag_value([str(x) for x in options.get("extra") or []], n) for n in (NP, (_row()["draft"]["count"],)))  # the user's own, which win
+  extra_flags = [str(x) for x in options.get("extra") or []]
+  np, dk = (flag_value(extra_flags, n) for n in (NP, (_row()["draft"]["count"],)))  # the user's own, which win
   header = header if header is not None else header_of(model)
   think, think_src = thinking_facts(header, [str(x) for x in options.get("extra") or []])
   default = help_default(text, kv_flag)
@@ -905,7 +1023,7 @@ def decode_facts(model:str, host:dict[str, Any], b:dict[str, Any], options:dict[
   kinds = ([default] if default in kinds else []) + [t for t in kinds if t != default]
   out: dict[str, Any] = {f"{NS}.fa_modes": help_choices(text, fa_flag), f"{NS}.flash_attn": help_default(text, fa_flag), f"{NS}.fa_default": help_default(text, fa_flag),
                          f"{NS}.kv_default": default, f"{NS}.threads_default": help_default(text, t_flag),
-                         f"{NS}.split_modes": help_choices(text, sm_flag),
+                         f"{NS}.split_modes": help_choices(text, sm_flag), f"{NS}.load_modes": help_choices(text, "-lm") or None,
                          f"{NS}.split_default": help_default(text, sm_flag),
                          f"{NS}.switch_values": ["0", "1"],
                          f"{NS}.v_quant_needs_fa": "quantized-v-needs-flash-attention" in b["features"], f"{NS}.kv_types": kinds,
@@ -915,6 +1033,8 @@ def decode_facts(model:str, host:dict[str, Any], b:dict[str, Any], options:dict[
                          f"{NS}.draft_tokens": 0 if dk is None else int(dk) if dk.isdigit() else None, f"{NS}.draft_from_flags": dk is not None}
   out |= think
   out[f"{NS}.think_capped"] = think[f"{NS}.think_capped"] and (think[f"{NS}.think_budget_from_flags"] or all(x in b["features"] for x in _row()["thinking"]["features"]))  # a build without the flag runs no cap
+  out["given_flags"] = {x: flag_value(extra_flags, (x,)) or "on" for x in (y.split("=", 1)[0] for y in extra_flags if y.startswith("-") and not y[1:2].isdigit())}
+  kv_given = kv_types_given(out["given_flags"], kinds, w, text)  # mixed or unknown K/V types are refused, not priced as one
   out[f"{NS}.flags_given"] = sorted({x.split("=", 1)[0] for x in map(str, options.get("extra") or []) if x.startswith("-") and not x[1:2].isdigit()})  # -1 is a value
   out |= {f"{NS}.rbudget_in_build": "LLAMA_RBUDGET_BACKEND" in b["features"], f"{NS}.backend_sampling": bool({"-bs", "--backend-sampling"} & set(out[f"{NS}.flags_given"]))}
   src = {**think_src, f"{NS}.flags_given": "--flags", f"{NS}.rbudget_in_build": b["source"], f"{NS}.backend_sampling": "--flags (the -bs row sets it after)", f"{NS}.switch_values": "a switch: off and on", f"{NS}.fa_modes": said, **{f"{NS}.{k}_{x}": said for k in ("split", "load") for x in ("modes", "default")}, f"{NS}.flash_attn": f"{said}: its default, until the -fa row sets it", f"{NS}.v_quant_needs_fa": b["source"],
@@ -958,16 +1078,26 @@ def decode_facts(model:str, host:dict[str, Any], b:dict[str, Any], options:dict[
     raise Refused(w["no_head"].format(head=given))
   heads = [pathlib.Path(given).expanduser()] if given else llama_mtp.heads(model)
   head = str(heads[0].absolute()) if len(heads) == 1 else None
-  layers = 0
+  layers, blk = 0, {}
   if head:
     kv = gguf.read_gguf_layout(heads[0])[0]
     layers = int(kv.get(f"{kv.get('general.architecture')}.nextn_predict_layers") or 0)
+    blk = {} if layers else block_head(heads[0], (header["meta"] or {}).get(f"{header['meta'].get('general.architecture')}.embedding_length"))
   pick = rec.mtp_tune(options.get("machine_facts"), ENGINE, str(pathlib.Path(model).expanduser()), host.get("context_tokens"), b.get("backend"), b.get("build"),
                       seqs=host["served_requests"]) if head else \
     {"k": None, "says": None, "why": w["heads"].format(heads=", ".join(h.name for h in heads)) if heads else w["no_heads"]}
-  out |= {"model_draft_layers": layers, f"{NS}.mtp_head": head, f"{NS}.mtp_k_measured": pick["k"], f"{NS}.mtp_why": pick["why"], f"{NS}.mtp_says": pick["says"]}
+  out |= {"model_draft_layers": layers, f"{NS}.mtp_head": head, f"{NS}.mtp_k_measured": pick["k"], f"{NS}.mtp_why": pick["why"], f"{NS}.mtp_says": pick["says"],
+          f"{NS}.draft_block": blk.get("block", 0), f"{NS}.draft_kind": "mtp" if layers else blk.get("kind"), f"{NS}.draft_block_why": blk.get("why"),
+          f"{NS}.draft_window_cell_elems": blk.get("window_cell_elems", 0), f"{NS}.draft_window": blk.get("window", 0),
+          f"{NS}.draft_feature_row_bytes": blk.get("feature_row_bytes", 0), f"{NS}.batch_default": int(tune.given("-b", out, ENGINE) or knob_default(ENGINE, "-b")), f"{NS}.logit_bytes": formats.elem_bytes("F32"), f"{NS}.draft_logit_rows": (head_rows(header_of(head)) or head_rows(header)) if head else 0,
+          f"{NS}.draft_ubatch": int(du) if (du := flag_value([str(x) for x in options.get("extra") or []], (_row()["draft"]["ubatch"],))) and du.isdigit() else 0}
+  if (kind := out[f"{NS}.draft_kind"]) and kind not in _row()["draft"]["types"]:
+    raise Refused(w["no_spec_type"].format(kind=kind, draft=head))
+  out |= {f"{NS}.draft_spec_type": _row()["draft"]["types"].get(kind) if kind else None, f"{NS}.swa_pad": _row()["draft"]["swa_pad"],
+          f"{NS}.draft_ks": [None, blk["block"]] if blk and dk is None else [], f"{NS}.draft_kv_flag": kv_given[1][0] or "",
+          f"{NS}.kv_from_flags": tune.given(_flag_of("kv_default"), out, ENGINE) is not None}
   gains = {str(k): g for k, g in sorted((pick.get("gains") or {}).items())} if pick["k"] and dk is None else {}  # the fit's draft counts: only where one is used, never the flags' own
-  out |= {f"{NS}.draft_kv_elems_per_token": per_layer * layers if per_layer else None, f"{NS}.draft_weight_bytes": draft_on_card(heads[0], options.get("mods") or ()) if head else None,
+  out |= {f"{NS}.draft_kv_elems_per_token": blk["kv_elems_per_token"] if blk else per_layer * layers if per_layer else None, f"{NS}.draft_weight_bytes": draft_on_card(heads[0], options.get("mods") or ()) if head else None,
           f"{NS}.mtp_ks": [None, *gains] if gains else [], f"{NS}.mtp_gains": {k: g[0] for k, g in gains.items()},
           f"{NS}.mtp_gain_words": {k: w["mtp_gain"].format(k=k, speedup=g[0], context=g[1]) for k, g in gains.items()}}
   units = options.get("gpu_units") or _units()  # the verify step's tokens: the flags' draft count, else the measured one
@@ -976,7 +1106,9 @@ def decode_facts(model:str, host:dict[str, Any], b:dict[str, Any], options:dict[
   out[f"{NS}.kv_splits"], out[f"{NS}.kv_splits_why"] = kv_split_points(model_shape(header, 0, False), q, *units[:2], context=host.get("context_tokens"),
                                                                        quantized=kvt in out[f"{NS}.kv_quantized_types"], nvidia=(units[2] or 0) >= _row()["fattn_launch"]["min_sm"])
   src[f"{NS}.kv_splits"] = "engines.llama.cpp.fattn_launch over the GGUF header, the draft count and the target's SMs (data/targets.json)"
-  src |= {"model_draft_layers": f"{heads[0].name}: its nextn_predict_layers" if head else "no MTP head (--draft, or one beside the model)",
+  src |= {f"{NS}.draft_block": blk["why"] if blk else "no block draft head", f"{NS}.draft_spec_type": "engines.llama.cpp.draft.types by the head's kind",
+          f"{NS}.draft_window_cell_elems": "the draft header's windowed layers (profile.gguf.kv_slots)" if blk else "no block draft head",
+          "model_draft_layers": f"{heads[0].name}: its nextn_predict_layers" if head else "no MTP head (--draft, or one beside the model)",
           f"{NS}.mtp_head": "--draft (given)" if given else "the one MTP head beside the model (collectors/llama_mtp.heads)"}
   return out, src
 
@@ -999,6 +1131,10 @@ def _env_flags(values:list[dict[str, Any]], f:dict[str, Any] | None = None, extr
   flags: list[str] = []
   given = {v["name"] for v in values}
   fill = lambda t, v: say(t, {**(f or {}), "value": v["value"]})  # noqa: E731
+  from boltbeam.workflow.tune import knobs
+  aka = {k["name"]: (k["name"], *k.get("aliases", ())) for k in knobs(ENGINE)}
+  named = {x.split("=", 1)[0] for x in extra or []}
+  values = [v for v in values if not (v["kind"] != "env" and named & set(aka.get(v["name"], (v["name"],))))]  # a flag --flags give, any spelling, any kind: theirs
   for v in values:
     if v["kind"] == "flag":
       flags += [v["name"], v["value"], *(x for k, t in (v.get("with") or {}).items() for x in (k, fill(t, v)))]
@@ -1020,7 +1156,7 @@ def head_flags(f:dict[str, Any], flags:list[str], extra:list[str] | None = None)
   if not f.get(f"{NS}.mtp_head") or flag_value(given, (row["model"], "--model-draft")) is not None:
     return []
   spec, count = flag_value(given, ("--spec-type",)), flag_value(given, (row["count"],))
-  drafts = spec == "draft-mtp" or (spec is None and count not in (None, "0"))  # an MTP draft asked: a type or a count above 0
+  drafts = spec == (f.get(f"{NS}.draft_spec_type") or "draft-mtp") or (spec is None and count not in (None, "0"))  # a draft asked: the head's type or a count above 0
   return [row["model"], f[f"{NS}.mtp_head"]] if drafts else []
 
 

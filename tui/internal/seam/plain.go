@@ -266,14 +266,10 @@ func (c Client) Plain(id string, saved bool) (*Plain, error) {
 	if err != nil {
 		return nil, err
 	}
-	var p Plain
-	_, _, err = c.decode(&p, nil, "boltbeam.workflow.screen", "plain", "--run", dir)
-	return &p, err
+	return readValue[Plain](c, "boltbeam.workflow.screen", "plain", "--run", dir)
 }
 
 // Words is the plain vocabulary, read once per screen.
 func (c Client) Words() (*Words, error) {
-	var w Words
-	_, _, err := c.decode(&w, nil, "boltbeam.workflow.screen", "words")
-	return &w, err
+	return readValue[Words](c, "boltbeam.workflow.screen", "words")
 }

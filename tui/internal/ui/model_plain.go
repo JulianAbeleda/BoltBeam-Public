@@ -119,10 +119,7 @@ func (m Model) rerun() tea.Cmd {
 				argv[i] = id
 			}
 		}
-		if _, err := store.Start(id, client.Repo, argv); err != nil {
-			return noteMsg("Start failed: " + err.Error())
-		}
-		return startedMsg(id)
+		return m.launchJob(id, argv, startFailed, startedRun)
 	}
 }
 

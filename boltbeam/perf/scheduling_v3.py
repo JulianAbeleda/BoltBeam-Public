@@ -1,11 +1,13 @@
 """Long-chain per-wave SQ-to-wall conversion with explicit extrapolation bounds."""
 from __future__ import annotations
 
-import json, os, pathlib, statistics, tempfile
+from pathlib import Path
+import statistics
 from dataclasses import dataclass
 from typing import Any, Mapping
 
 from boltbeam.artifacts.base import sha256_json
+from boltbeam.perf._freeze import freeze_prediction
 from boltbeam.perf.calibration import Interval
 
 
@@ -59,19 +61,8 @@ def predict_scheduling_v3(v2_prediction: Mapping[str,Any],model:SchedulingModelV
   return {**body,"prediction_id":sha256_json(body)}
 
 
-def freeze_scheduling_v3(prediction:Mapping[str,Any],output:str|pathlib.Path)->dict[str,Any]:
+def freeze_scheduling_v3(prediction:Mapping[str,Any],output:str|Path)->dict[str,Any]:
   if prediction.get("schema")!="boltbeam.mmq_prediction.v3" or prediction.get("holdout_timing_used") is not False: raise ValueError("invalid v3 freeze")
-  body={"schema":"boltbeam.mmq_prediction_freeze.v3","prediction":dict(prediction),"frozen_before_holdout_read":True}; artifact={**body,"freeze_id":sha256_json(body)}
-  path=pathlib.Path(output)
-  if path.exists(): raise FileExistsError(path)
-  fd,tmp=tempfile.mkstemp(prefix=f".{path.name}.",dir=path.parent)
-  try:
-    with os.fdopen(fd,"w") as f: json.dump(artifact,f,indent=2,sort_keys=True);f.write("\n")
-    os.replace(tmp,path)
-  except Exception:
-    try: os.unlink(tmp)
-    except FileNotFoundError: pass
-    raise
-  return artifact
+  return freeze_prediction(prediction, output, "boltbeam.mmq_prediction_freeze.v3", "frozen_before_holdout_read")
 
 __all__=["SchedulingModelV3","fit_scheduling_v3","freeze_scheduling_v3","predict_scheduling_v3"]

@@ -3,10 +3,9 @@ from __future__ import annotations
 from typing import Any
 
 from boltbeam.target.targets import need_peak_gbs
-from boltbeam.roofline.prefill_roofline import (
-  _context, _eff_gbs, _f, _floor_us, _is_packed_prefill, _kernel_rows, _scale_candidate,
-  _trusted_baseline_rate, _whole,
-)
+from boltbeam.math.roofline import floor_us
+from boltbeam.roofline.prefill_roofline import _is_packed_prefill, _packed_facts, _prepare_prefill
+from boltbeam.trace.substrate_compare import _f, _fmt
 
 
 def _shape(row:dict[str, Any]) -> tuple[int, int, int] | None:
@@ -70,11 +69,6 @@ def _classify(*, wall_us:float, theoretical_us:float | None, raw_us:float | None
   return "uncalibrated_roofline"
 
 
-def _fmt(value:Any) -> str:
-  v = _f(value)
-  return "" if v is None else f"{v:.3f}"
-
-
 def prefill_roofline_ladder_report(
   baseline:dict[str, Any],
   candidate:dict[str, Any],
@@ -94,11 +88,8 @@ def prefill_roofline_ladder_report(
   not the roofline; they are a measured reference implementation below that ceiling.
   """
   peak_gbs = need_peak_gbs(peak_gbs, "prefill_roofline_ladder_report")
-  ctx = _context(candidate, context)
-  cand = _scale_candidate(candidate, wall_trace, ctx)
-  bwhole, cwhole = _whole(baseline, ctx), _whole(cand, ctx)
-  brows, crows = _kernel_rows(baseline, ctx), _kernel_rows(cand, ctx)
-  q4_rate = _trusted_baseline_rate(brows, quant="Q4_K", peak_gbs=peak_gbs)
+  identity, bwhole, cwhole, crows, q4_rate = _prepare_prefill(baseline, candidate, context, wall_trace, peak_gbs)
+  ctx = identity["context"]
   q4_gbs = q4_rate["eff_gbs"] if q4_rate else None
   scalar_ops_per_s = scalar_tflops * 1e12 if scalar_tflops and scalar_tflops > 0 else None
   dequant_ops_per_s = dequant_gops * 1e9 if dequant_gops and dequant_gops > 0 else None
@@ -107,31 +98,23 @@ def prefill_roofline_ladder_report(
   for row in crows:
     if not _is_packed_prefill(row):
       continue
-    wall_us = _f(row.get("wall_us")) or 0.0
-    bytes_ = _f(row.get("phys_bytes")) or 0.0
-    eff = _eff_gbs(row)
+    facts = _packed_facts(row, float(cwhole["wall_us"]) if cwhole.get("wall_us") else None)
+    wall_us, bytes_, eff = facts["wall_us"], facts["phys_bytes"], facts["current_eff_gbs"]
     ops = _logical_ops(row)
     weights = _weights(row)
     dequant_ops_per_weight = q4_dequant_ops_per_weight if row.get("quant") == "Q4_K" else q6_dequant_ops_per_weight
     dequant_ops = weights * dequant_ops_per_weight if weights is not None else None
-    raw_us = _floor_us(bytes_, peak_gbs) if bytes_ and peak_gbs else None
+    raw_us = floor_us(bytes_, peak_gbs) if bytes_ and peak_gbs else None
     fma_us = _floor_from_ops(ops, scalar_ops_per_s)
     dequant_us = _floor_from_ops(dequant_ops, dequant_ops_per_s)
     theoretical_us = _max_present([raw_us, fma_us, dequant_us])
     llama_gbs = q4_gbs if row.get("quant") == "Q4_K" else None
-    llama_us = _floor_us(bytes_, llama_gbs) if bytes_ and llama_gbs else None
+    llama_us = floor_us(bytes_, llama_gbs) if bytes_ and llama_gbs else None
     reclaim = max(0.0, wall_us - llama_us) if llama_us is not None else None
     rows.append({
-      "kernel": row.get("kernel"),
-      "role": row.get("role"),
-      "quant": row.get("quant"),
-      "shape": row.get("shape") or [],
-      "wall_us": wall_us,
-      "pct_step": 100.0 * wall_us / float(cwhole.get("wall_us") or 0.0) if cwhole.get("wall_us") else None,
-      "phys_bytes": bytes_,
+      **facts,
       "logical_fma_ops": ops,
       "dequant_ops_est": dequant_ops,
-      "current_eff_gbs": eff,
       "raw_hbm_floor_us": raw_us,
       "scalar_fma_floor_us": fma_us,
       "dequant_floor_us": dequant_us,
@@ -149,7 +132,6 @@ def prefill_roofline_ladder_report(
       "gap_vs_reference_x": wall_us / llama_us if llama_us else None,
       "gap_class": _classify(wall_us=wall_us, theoretical_us=theoretical_us, raw_us=raw_us,
                              reference_us=llama_us, eff_gbs=eff, llama_gbs=llama_gbs),
-      "resources": row.get("resources") or {},
       "counters": row.get("counters") or {},
     })
   rows.sort(key=lambda r: r.get("reclaimable_to_llama_us") or 0.0, reverse=True)
@@ -157,11 +139,7 @@ def prefill_roofline_ladder_report(
   cwall = _f(cwhole.get("wall_us")) or 0.0
   return {
     "schema": "boltbeam.prefill_roofline_ladder.v1",
-    "context": ctx,
-    "model_id": cand.get("model_id") or baseline.get("model_id"),
-    "target_id": cand.get("target_id") or baseline.get("target_id"),
-    "baseline_provider": baseline.get("provider_id"),
-    "candidate_provider": cand.get("provider_id"),
+    **identity,
     "assumptions": {
       "peak_gbs": peak_gbs,
       "scalar_tflops": scalar_tflops,

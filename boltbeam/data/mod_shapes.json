@@ -27,6 +27,12 @@
     "evidence": "b12521 experts.patch:+66,+84",
     "off_shape": "refuses"
    },
+   "draft-vocab-subset": {
+    "needs": "arch == 'qwen4exp' and draft",
+    "why": "the mod's own code gathers the head rows only for an MTP draft context of one architecture (a name gate in the mod)",
+    "evidence": "b12681 state.patch at 84001cc:+54-55",
+    "off_shape": "silent"
+   },
    "ext-kernels": {
     "needs": "True",
     "why": "matched per node by its manifest",
@@ -50,6 +56,18 @@
     "why": "it skips masked rows of a q8_0 cache under an indexer's selection mask",
     "evidence": "b12521 kv.patch:+540-542",
     "off_shape": "silent"
+   },
+   "grammar-backend": {
+    "needs": "True",
+    "why": "any server request with a lazy tool-call grammar, backend sampling (-bs) and a greedy chain, which the header facts here do not show: not checked; any other request keeps the stock path (backend sampling off under a grammar)",
+    "evidence": "b12681 host.patch at f1e266a:+226-228 (the switch), +319-322 (gsamp_keep: a lazy grammar, -bs, a greedy chain)",
+    "off_shape": "n/a"
+   },
+   "grammar-backend-triggered": {
+    "needs": "True",
+    "why": "a request on which grammar-backend keeps backend sampling (alone its switch is ignored), after its lazy grammar triggers, which the header facts here do not show: not checked",
+    "evidence": "b12681 host.patch at f1e266a:+234-235 (the switch), +432-434 (tested only once the grammar is no longer inert)",
+    "off_shape": "n/a"
    },
    "graph-cap": {
     "needs": "True",
@@ -89,6 +107,14 @@
     "evidence": "b12521 indexer.patch:+747-757,+80-81",
     "off_shape": "logged"
    },
+   "kpool-async-upload": {
+    "slots": 1,
+    "slots_why": "its code acts only on kpool-input-device's device rows (it returns at once without them, b12521 indexer.patch at f1e266a:+1186), which that mod keeps only for one sequence (\"LLAMA_KPOOL_INPUT_DEVICE ignored: needs one sequence ...\"): one sequence is one server slot (-np 1), and llama-server's default is auto, 4 slots",
+    "needs": "indexer and pool_ratio > 0",
+    "why": "it uploads a k-pool indexer's device input rows (kpool-input-device's, its run dependency) on the compute stream",
+    "evidence": "b12521 indexer.patch at f1e266a:+1185-1190 (the switch, kdev.cells, one context), +1447-1456 (the async upload)",
+    "off_shape": "silent"
+   },
    "kpool-incremental": {
     "needs": "indexer and pool_ratio > 0",
     "why": "it updates a k-pool indexer's layout",
@@ -109,6 +135,18 @@
     "evidence": "b12521 indexer.patch:+1910-1912 (src/models/qwen4exp.cpp, the k-pool input)",
     "off_shape": "silent"
    },
+   "kpool-pad-pow2": {
+    "needs": "indexer and pool_ratio > 0",
+    "why": "it pads a k-pool indexer's pool list for ubatches of 1-8 tokens",
+    "evidence": "b12521 indexer.patch at f1e266a:+1339-1341 (kpool_build_state: the switch and the 1-8 token gate)",
+    "off_shape": "silent"
+   },
+   "kv-pad-pow2": {
+    "needs": "True",
+    "why": "any KV cache: it pads n_kv for ubatches of 1-8 tokens, differing from stock only past 32,768 used cells",
+    "evidence": "b12521 kv.patch at f1e266a:+1688-1693 (the switch and the 1-8 token gate), +1708,+1717 (get_n_kv, get_n_kv_rows)",
+    "off_shape": "n/a"
+   },
    "kv-stream": {
     "needs": "indexer and pool_ratio == 4 and top_k > 0 and key_length == 256 and value_length == 256 and head_count / head_count_kv > 4 and kv_type == 'q8_0'",
     "why": "it pages the q8_0 K/V of sparse-attention layers (layers with a compress ratio, an indexer pooling 4 cells a key with a top-k above 0) in pages of 4 cells, read through sparse-direct's path (K and V head dimension 256, more than 4 query heads a K/V head); from arkey_ie_mods ad16a8c its gate is that capability and shape, no architecture's name. Also needed, not in these facts: one KV stream on the GPU",
@@ -120,6 +158,24 @@
     "why": "the expert routing helper",
     "evidence": "7592b61d3 parked/mmid-helper-par.patch:+167-168",
     "off_shape": "n/a"
+   },
+   "mmq-few-ring2": {
+    "needs": "True",
+    "why": "a few-row Q6_K matmul (one column group, 2-8 tokens) whose grid covers every SM, on sm_120; the weight types are not among the header facts here: not checked, and any other launch keeps the stock instance",
+    "evidence": "b12681 kernels.patch at c6948e7:+1456-1471 (the switch and its key); mods.json mmq-few-ring2 limits",
+    "off_shape": "silent"
+   },
+   "mmvq-active-warps": {
+    "needs": "True",
+    "why": "a dense IQ4_NL or IQ4_XS MMVQ at 2-4 columns without ids, on sm_120; the weight types are not among the header facts here: not checked, and any other launch keeps the stock launch",
+    "evidence": "b12681 kernels.patch at c6948e7:+1622-1649 (the switch and its key); mods.json mmvq-active-warps limits",
+    "off_shape": "silent"
+   },
+   "mmvq-moe-row1": {
+    "needs": "experts > 0",
+    "why": "the fused expert gate/up MMVQ of IQ2_S, IQ3_XXS or IQ3_S, on sm_120: it needs an expert model; the expert weight types are not among the header facts here (not checked), and any other launch keeps the stock launch",
+    "evidence": "b12681 kernels.patch at c6948e7:+1683-1702 (the switch and its key); mods.json mmvq-moe-row1 limits",
+    "off_shape": "silent"
    },
    "moe-inplace": {
     "needs": "experts > 0 and host_experts",
@@ -143,6 +199,12 @@
     "needs": "draft",
     "why": "a file lookup for a draft head",
     "evidence": "7592b61d3 06-mtp-sidecar-subfolder.patch",
+    "off_shape": "n/a"
+   },
+   "pack-scatter": {
+    "needs": "True",
+    "why": "an inert CUDA proc with no switch, called only by sched-pack-inputs",
+    "evidence": "b12521 kernels.patch at f1e266a:+1058,+1229-1230 (the proc and its registry name); host.patch:+400-401 (the scheduler's lookup)",
     "off_shape": "n/a"
    },
    "pinned-copy-stream": {
@@ -187,10 +249,22 @@
     "evidence": "b12521 state.patch:+388-397,+828,+1114-1115",
     "off_shape": "logged"
    },
+   "sampler-reserve-reuse": {
+    "needs": "True",
+    "why": "any request whose backend sampler (-bs) is attached or detached, which the header facts here do not show: not checked; off under GGML_SCHED_DEBUG_REALLOC",
+    "evidence": "b12681 host.patch at f1e266a:+861 (the switch), +865-870 (sampler_reserve_request)",
+    "off_shape": "n/a"
+   },
    "sched-async-inputs": {
     "needs": "True",
     "why": "any model with layers on the GPU",
     "evidence": "b12521 host.patch:+252-256",
+    "off_shape": "n/a"
+   },
+   "sched-pack-inputs": {
+    "needs": "True",
+    "why": "any split whose host inputs sched-async-inputs stages (alone its switch is ignored), on a backend with the pack-scatter proc",
+    "evidence": "b12521 host.patch at f1e266a:+474 (the switch, under the staging mode), +398-401 (the proc lookup)",
     "off_shape": "n/a"
    },
    "seq-rm-indexed": {
@@ -223,6 +297,12 @@
     "evidence": "b12521 kv.patch:+427-431 (one query a list, a mask), +1549-1552 (the top-k mask op)",
     "off_shape": "silent"
    },
+   "spec-prompt-ref": {
+    "needs": "draft",
+    "why": "it hands the drafter the slot's tokens in place each speculative step: it needs a draft (a slot with media keeps the copy, not checked)",
+    "evidence": "b12521 host.patch at f1e266a:+899,+901 (the switch, no media)",
+    "off_shape": "silent"
+   },
    "tokenize-incr": {
     "needs": "True",
     "why": "server tokenization",
@@ -239,6 +319,12 @@
     "needs": "indexer",
     "why": "it runs inside topk-fused's kernel (alone its switch is ignored), which takes the indexer's top-k",
     "evidence": "b12521 indexer.patch:+742-748 (only on the fused path)",
+    "off_shape": "silent"
+   },
+   "yield-release": {
+    "needs": "draft",
+    "why": "it ends the server's yield around the drafts without the worker's hand-back: without a draft a request yields only for a media chunk, which the header facts here do not show (not checked)",
+    "evidence": "b12681 host.patch at f1e266a:+1593 (the switch), +1666-1671 (yield_to_queue: no task running)",
     "off_shape": "silent"
    }
   }
@@ -288,7 +374,7 @@
      },
      {
       "level": "measured",
-      "evidence": "RTX 5090: kv-stream (1.0.0 mod 21) boltbeam-runs/kv-stream-20261118: home identity v6 at 128k (N 32,768) replies 30/30 switch on and 30/30 with its check mode (byte and attention-output checks, no abort), 3 pairs at 256k replies 59/59 in all 6 runs, the measured tree = the shipped patch; sparse-split (1.0.0 mod 22) boltbeam-runs/sparse-chain-20261119: the kv100 tree (1.0.0 + 01-21) + 22, its check mode 77/77 replies and 158,000 compactions word-identical, confirm 3 pairs at 256k replies 57/57 x6, warm decode +11.8 tok/s [+5.1, +18.5]",
+      "evidence": "RTX 5090: kv-stream (1.0.0 mod 21) an owner run home identity v6 at 128k (N 32,768) replies 30/30 switch on and 30/30 with its check mode (byte and attention-output checks, no abort), 3 pairs at 256k replies 59/59 in all 6 runs, the measured tree = the shipped patch; sparse-split (1.0.0 mod 22) an owner run the kv100 tree (1.0.0 + 01-21) + 22, its check mode 77/77 replies and 158,000 compactions word-identical, confirm 3 pairs at 256k replies 57/57 x6, warm decode +11.8 tok/s [+5.1, +18.5]",
       "at": "7c5bbc0",
       "mods": [
        "kv-stream",
@@ -341,18 +427,31 @@
      },
      {
       "level": "measured",
-      "evidence": "RTX 5090: rbudget-backend boltbeam-runs/eng-night-20261121 (force-b64 8/8 forced answers equal, ab-rb-256k 3 pairs at 256k replies 57/57 x6, warm decode +13.8 tok/s [+13.3, +14.2]) and the 0.3.33 release session (docs/release-0333-20261121.md: 57/57, 0 backend-sampling refusals); graph-cpy-kernel boltbeam-runs/graph-fix-20261121 (ident128 30/30 switch on and with every kv and kernels check mode, time256k 3 pairs replies 57/57 x6, graph rebuilds 0.280 -> 0.012 a decode step, warm decode +0.3 tok/s [-2.8, +3.5]: no gain resolved) and graph-rebase-20261121 (both switches on, 30/30). No check mode of their own (rule exception); both left off by a run on the build (plan_only): tune's rows decide",
+      "evidence": "RTX 5090: rbudget-backend an owner run (force-b64 8/8 forced answers equal, ab-rb-256k 3 pairs at 256k replies 57/57 x6, warm decode +13.8 tok/s [+13.3, +14.2]) and the 0.3.33 release session (docs/release-0333-20261121.md: 57/57, 0 backend-sampling refusals); graph-cpy-kernel an owner run (ident128 30/30 switch on and with every kv and kernels check mode, time256k 3 pairs replies 57/57 x6, graph rebuilds 0.280 -> 0.012 a decode step, warm decode +0.3 tok/s [-2.8, +3.5]: no gain resolved) and graph-rebase-20261121 (both switches on, 30/30). No check mode of their own (rule exception); both left off by a run on the build (plan_only): tune's rows decide",
       "at": "617b227",
       "mods": [
        "graph-cpy-kernel",
        "rbudget-backend"
       ]
+     },
+     {
+      "level": "checked",
+      "at": "f013df8",
+      "mods": [
+       "kv-pad-pow2",
+       "kpool-pad-pow2",
+       "kpool-async-upload",
+       "sched-pack-inputs",
+       "pack-scatter",
+       "spec-prompt-ref"
+      ],
+      "evidence": "RTX 5090: the host-idle rows (mods e4b8875, f013df8 on master) on the b12521 live tree: arms OFF / ON (+ LLAMA_KV_PAD_POW2, LLAMA_KPOOL_PAD_POW2, LLAMA_KPOOL_ASYNC_UPLOAD, GGML_SCHED_PACK_INPUTS, LLAMA_SPEC_PROMPT_REF) / CHK (+ check modes, graphs off): replies 57/57 (xml) and 17/17 (npy), draft counters equal; GGML_SCHED_ASYNC_INPUTS check 600,000 copies 0 differ (check mode flushes one-entry packs, so the 32-entry packing of sched-pack-inputs and pack-scatter is covered by the session identity arms only), LLAMA_KPOOL_INPUT_CHECK 70,192 forwards ok (the async-uploaded, padded pool rows), LLAMA_SPEC_PROMPT_REF_CHECK (abort-only) 0 aborts; the padding acts (graph reallocs 322 -> 214) (an owner run, README stage 2a); then the joint test's HOST arm (these rows + sampler-reserve-reuse) identical to OLD 57/57 x3 and 17/17 x3, warm decode +2.6 tok/s [+2.2, +3.0] dev, held-out +0.7 [-3.2, +4.5] (an owner run): the six rows were varied together, not per row (no per-row identity or speed arm); kv-pad-pow2 and kpool-pad-pow2 have no check of their own"
      }
     ],
     "gfx1201": [
      {
       "level": "checked",
-      "evidence": "2x R9700, ROCm: arkey_ie_mods hip-port-wip ff50a56 (the HIP port folded into the kv and kernels modules), Flash-Next IQ3_S, session-ab turns 1-8 recorded history, -np 1 -fa on -ctk q8_0 -ctv q8_0 -c 65536: stock b12521, the nine identical switches on, and those plus every check (GPU graphs off) gave the same reply sha256 on 8 of 8 turns; check lines: idx_inplace 27 calls 0 score bit patterns differ, LLAMA_IDX_POOLED_CHECK ring reads verified (12 lines, no abort), ckpt_pinned 25 saves 0 differing bytes, tokenize_incr 9 prompts equal (~/storage/boltbeam-runs/hip-port-check-20261120/ident9np1, 2026-11-20)",
+      "evidence": "2x R9700, ROCm: arkey_ie_mods hip-port-wip ff50a56 (the HIP port folded into the kv and kernels modules), Flash-Next IQ3_S, session-ab turns 1-8 recorded history, -np 1 -fa on -ctk q8_0 -ctv q8_0 -c 65536: stock b12521, the nine identical switches on, and those plus every check (GPU graphs off) gave the same reply sha256 on 8 of 8 turns; check lines: idx_inplace 27 calls 0 score bit patterns differ, LLAMA_IDX_POOLED_CHECK ring reads verified (12 lines, no abort), ckpt_pinned 25 saves 0 differing bytes, tokenize_incr 9 prompts equal (an owner run, 2026-11-20)",
       "at": "ff50a56",
       "mods": [
        "ckpt-pinned",
@@ -363,7 +462,7 @@
      },
      {
       "level": "builds",
-      "evidence": "2x R9700: not identical on HIP: with its switch on 2 of 8 replies matched stock, and LLAMA_FATTN_VEC_SKIP_CHECK aborted (5,031 of 6,144 values differ): the skip kernel takes a whole warp per K row where RDNA's stock vector kernel takes 2 threads, so the sums run in another order (~/storage/boltbeam-runs/hip-port-check-20261120/ident, 2026-11-20)",
+      "evidence": "2x R9700: not identical on HIP: with its switch on 2 of 8 replies matched stock, and LLAMA_FATTN_VEC_SKIP_CHECK aborted (5,031 of 6,144 values differ): the skip kernel takes a whole warp per K row where RDNA's stock vector kernel takes 2 threads, so the sums run in another order (an owner run, 2026-11-20)",
       "at": "ff50a56",
       "mods": [
        "fattn-vec-skip"
@@ -401,6 +500,230 @@
        "topk-fused",
        "topk-rowhist"
       ]
+     }
+    ]
+   },
+   "llama.cpp/b12681": {
+    "sm_120": [
+     {
+      "level": "checked",
+      "at": "f1e266a",
+      "mods": [
+       "sparse-direct",
+       "fattn-vec-skip",
+       "kv-stream",
+       "sparse-split",
+       "idx-pooled",
+       "idx-inplace",
+       "idx-keys",
+       "topk-fused",
+       "topk-rowhist",
+       "ext-kernels",
+       "ext-kernels-window",
+       "ckpt-pinned",
+       "tokenize-incr",
+       "sched-async-inputs",
+       "sched-pack-inputs",
+       "pack-scatter"
+      ],
+      "evidence": "RTX 5090, the port build (CMAKE_CUDA_ARCHITECTURES=120, an owner run; test-backend-ops 20,923/20,923 an owner run): each mod's check mode against stock, 0 differences, in an owner run (every check mode of the line's switches, CUDA graphs off, turns 1-34 to n_tokens 54,325, no abort): sparse_direct max |diff| 0 to n_kv 54,528; vec_skip 0 bit diffs; kv_stream 267 resolve checks ok; LLAMA_SPARSE_SPLIT_CHECK 627,000 compactions identical; LLAMA_IDX_POOLED_CHECK ring reads verified; idx_inplace and idx_keys 0 score bit patterns differ (146,000 calls); topk_fused check total diff 0 over 172,000 calls; topk-rowhist is checked through the topk-fused comparison (with LLAMA_TOPK_ROWHIST_CHECK on, the ROWHIST picks are the ones it compares); GGML_CUDA_EXT_KERNELS_CHECK 23,340 ok lines, 0 differ, for the 9 entries that fired and the quantized src1 bytes (the window hook's region-chain list); ckpt_pinned 69 saves 0 differing bytes; tokenize_incr 34 prompts equal; GGML_SCHED_ASYNC_INPUTS check 380,000 copies 0 differ with GGML_SCHED_PACK_INPUTS on (sched-pack-inputs and pack-scatter: check mode flushes one-entry packs, so the 32-entry packing is covered by the session identity arms only). And the identity: ON (the owner's line, 27 switches + the 11-entry kernel list) = HELD replies 57/57 and draft schedules 57/57 at -c 262144 (an owner run) and at -c 86016 -ncmoe 2 (an owner run); all switches off = stock b12681 57/57 (an owner run); count-only, no speed arm"
+     },
+     {
+      "level": "checked",
+      "at": "f1e266a",
+      "mods": [
+       "cublas-shared",
+       "graph-slots"
+      ],
+      "evidence": "RTX 5090: no check mode (rule exception, as rbudget-backend on b12521): switch varied between ON and HELD in the full-session identity: ON (the owner's line, 27 switches + the 11-entry kernel list) = HELD replies 57/57 and draft schedules 57/57 at -c 262144 (an owner run) and at -c 86016 -ncmoe 2 (an owner run); all switches off = stock b12681 57/57 (an owner run); count-only, no speed arm; the path ran (CHK log: 'cublas_shared: on (device 0)', 'graph_slots: slot 1 first graph')"
+     },
+     {
+      "level": "checked",
+      "at": "f1e266a",
+      "mods": [
+       "spec-prompt-ref"
+      ],
+      "evidence": "RTX 5090: its check (LLAMA_SPEC_PROMPT_REF_CHECK) is abort-only: it aborts on a difference and logs nothing otherwise; on in an owner run (every check mode of the line's switches, CUDA graphs off, turns 1-34 to n_tokens 54,325, no abort): 0 aborts over every speculative step (the MTP draft ran every turn; its path has no gate but a draft and a slot without media); switch varied between ON and HELD in the identity: ON (the owner's line, 27 switches + the 11-entry kernel list) = HELD replies 57/57 and draft schedules 57/57 at -c 262144 (an owner run) and at -c 86016 -ncmoe 2 (an owner run); all switches off = stock b12681 57/57 (an owner run); count-only, no speed arm"
+     },
+     {
+      "level": "builds",
+      "at": "f1e266a",
+      "mods": [
+       "concat-rows"
+      ],
+      "evidence": "RTX 5090: built (an owner run); its check mode was on in an owner run (every check mode of the line's switches, CUDA graphs off, turns 1-34 to n_tokens 54,325, no abort) but logged no line (it logs its first check), so its path never ran on b12681: upstream #31669 rebuilt the conv-state concat it served. Missing: a run where it fires, with GGML_CUDA_CONCAT_ROWS_CHECK 0 differ"
+     },
+     {
+      "level": "builds",
+      "at": "f1e266a",
+      "mods": [
+       "yield-release",
+       "ple-prefetch",
+       "ple-prefetch-step"
+      ],
+      "evidence": "RTX 5090: built (an owner run); switches varied between ON and HELD in the identity: ON (the owner's line, 27 switches + the 11-entry kernel list) = HELD replies 57/57 and draft schedules 57/57 at -c 262144 (an owner run) and at -c 86016 -ncmoe 2 (an owner run); all switches off = stock b12681 57/57 (an owner run); count-only, no speed arm, but none has a check mode and no log line shows its path ran. Missing per mod: evidence the path ran (a counter or check line) in an identity arm on b12681"
+     },
+     {
+      "level": "builds",
+      "at": "f1e266a",
+      "mods": [
+       "graph-cap",
+       "mtp-share-head"
+      ],
+      "evidence": "RTX 5090: built (an owner run); on in both HELD and ON, so never varied over a full session (only HELD vs all-off, 3 turns at -c 65536, an owner run, replies 3/3). Missing: a full-session arm with the switch off vs on; mtp-share-head (quality-gated) also its quality gate on b12681"
+     },
+     {
+      "level": "builds",
+      "at": "f1e266a",
+      "mods": [
+       "kv-pad-pow2",
+       "graph-cpy-kernel",
+       "moe-inplace",
+       "draft-route-count"
+      ],
+      "evidence": "RTX 5090: built (an owner run); switch in no arm of the port's identity runs. Missing: an identity arm (and the check mode where the mod has one: moe-inplace) with the switch on"
+     },
+     {
+      "level": "checked",
+      "at": "90644bb",
+      "mods": [
+       "grammar-backend",
+       "grammar-backend-triggered"
+      ],
+      "evidence": "RTX 5090, the fixed build port-b12681-grambk-20261124 (CMAKE_CUDA_ARCHITECTURES=120; r2 = the shipped host.patch at 90644bb): LLAMA_GRAMMAR_BACKEND_CHECK (each backend pick compared with the stock CPU path) 3,584 picks, 0 differ, 0 ties/NaN (turns 1-8, an owner run) and 3,840, 0 differ (budget-256 window, turns 1-14, an owner run); identity: ON = HELD (HELD = the same line with both switches off) replies 57/57 and draft schedules 57/57 on r1 (an owner run) and on r2 (an owner run), module line 'kept with a grammar' 57/57 in ON vs 'disabling' 57/57 in HELD; 59,837 backend picks the grammar accepted, 3 rejected and resampled on the CPU. Not covered: the two switches were varied together (grammar-backend alone with this non-lazy grammar takes the stock path, never run alone); the check ran on turns 1-14 only, the rest of the session is covered by the identity arms; count-only, no speed arm"
+     },
+     {
+      "level": "builds",
+      "at": "90644bb",
+      "mods": [
+       "sampler-reserve-reuse"
+      ],
+      "evidence": "RTX 5090: built (port-b12681-grambk-20261124/build, build-r2.log); its path ran once backend sampling stayed on (LLAMA_SAMPLER_RESERVE_REUSE lines: 4 in an owner run and on-r2, 1 in chk and rb256), but its switch was on in both HELD and ON (only grammar-backend varied, so in HELD the path had nothing to do) and LLAMA_SAMPLER_RESERVE_REUSE_CHECK was in no arm. Missing: its check mode on (0 reserves that built other graphs) or an arm pair varying LLAMA_SAMPLER_RESERVE_REUSE alone with backend sampling on"
+     },
+     {
+      "level": "builds",
+      "at": "90644bb",
+      "mods": [
+       "rbudget-backend"
+      ],
+      "evidence": "RTX 5090: built (port-b12681-grambk-20261124/build, build-r2.log); with a reasoning budget of 256 its forced path ran in ON (6 forced turns, ON = HELD replies and draft schedules 14/14; forced tokens tested against the grammar: 128 logged, 0 rejected, an owner run and rb256-chk), but its switch was on in both HELD and ON (the path ran in ON only because grammar-backend kept backend sampling on), it has no check mode, and the window was 14 turns, not a full session; the rejection branch (CPU resample of a rejected forced token) never fired. Missing: an arm pair varying LLAMA_RBUDGET_BACKEND alone with grammar-backend on over a session with forced turns, and a run where a forced token is rejected"
+     },
+     {
+      "level": "checked",
+      "at": "c6948e7",
+      "mods": [
+       "kpool-input-device",
+       "kpool-mask-range",
+       "kpool-async-upload"
+      ],
+      "evidence": "RTX 5090, the k-pool build port-b12681-gap-20261124 (CMAKE_CUDA_ARCHITECTURES=120): check modes against stock over the full dev session (graphs off, an owner run): LLAMA_KPOOL_INPUT_CHECK ok on 137 reports (to 21,000 forwards a context, n_pool 20,288; the device rows read back, which kpool-async-upload writes: it has no check of its own), LLAMA_KPOOL_MASK_RANGE_CHECK 0 F16 values differ on 19 reports (to 15,296 pools), no abort; identity: PORTL (the port line) = FIX (+ the three switches) = HELD replies and draft schedules 57/57 (an owner run), FIX log: kpool_dev_init and kpool_set_backends (ASYNC_UPLOAD) for both memories, 0 in PORTL/HELD. Not covered: the three were varied together, not one by one; count-only, no speed arm"
+     },
+     {
+      "level": "builds",
+      "at": "c6948e7",
+      "mods": [
+       "kpool-pad-pow2"
+      ],
+      "evidence": "RTX 5090: built in the k-pool build port-b12681-gap-20261124 (CMAKE_CUDA_ARCHITECTURES=120), carried with its switch off in every arm of an owner run never run on b12681. Missing: an identity arm with LLAMA_KPOOL_PAD_POW2 on (and the k-pool input check on)"
+     },
+     {
+      "level": "measured",
+      "at": "c6948e7",
+      "mods": [
+       "mmq-few-ring2",
+       "mmvq-active-warps",
+       "mmvq-moe-row1"
+      ],
+      "evidence": "RTX 5090, port-b12681-exact-20261124 / port-b12681-gapexact-20261124 (CMAKE_CUDA_ARCHITECTURES=120): each switch's own check mode against the stock launch, 0 differ, no abort, turns 1-6 with graphs off and all three on (an owner run GGML_CUDA_MMQ_FEW_RING2_CHECK 28,673 checks, GGML_CUDA_MMVQ_ACTIVE_WARPS_CHECK 32,769, GGML_CUDA_MMVQ_MOE_ROW1_CHECK 12,289; periodic lines, lower bounds); test-backend-ops with every switch and check on: MUL_MAT 2724/2724, MUL_MAT_ID 1077/1077 (only active-warps fired there); full session ON = OFF replies and draft schedules 57/57 (an owner run; and on the k-pool build, v-gapexact-t1-57). Speed against stock: gated pair an owner run (PORTFIX vs GAPEXACT = + the three switches and the two rt_* kernel entries), 242.8 / 243.0 vs 247.9 / 251.0 tok/s, warm decode +6.5 [-12.1, +25.1] (interval includes 0); p3 (LIVE vs GAPEXACT) +7.6 [-15.1, +30.3]. Limits: 2 pairs, the dev session only, the four exact items timed together (no per-switch speed arm; the per-item figures are region-timer and traced kernel time), an unexplained order effect between GAPEXACT's runs (247.9 then 251.0); the check window covers turns 1-6 only"
+     },
+     {
+      "level": "builds",
+      "at": "84001cc",
+      "mods": [
+       "draft-vocab-subset"
+      ],
+      "evidence": "RTX 5090: built (port-b12681-vsubset-20261124, port-b12681-vsubx-20261125, CMAKE_CUDA_ARCHITECTURES=120; and by mods apply as b12681-mods-648fc24-vsub, the recipe of 84001cc). What ran on this chip, recorded and not a grant: switch off = the same stack without the module, replies and draft schedules 57/57 (an owner run, an owner run h1); listed logits bit-equal to the stock head, every other id -inf (headcheck, 49.9M compared); its path ran ('the MTP head reads 93184 of 248320 rows'); one like-state timed pair 247.9 -> 260.4 tok/s (vocab-subset-stack-20261125 t1); the 100-problem gate passed on pass and loop rate (an owner run), its divergence (KLD) section NOT measured (the owner ruled the by-construction argument covers it; the refuting teacher-forced test not run); not text-neutral on long outputs (public-lcb24 ON = OFF 9/24, an owner run). Missing: the owner's decision on the level this evidence earns on sm_120: the module has no check mode (a rule exception: the draft's logits outside the list differ from stock by design), and a level above builds makes the plan choose it, which changes the recipe key of every build made with it held"
+     }
+    ]
+   },
+   "llama.cpp/8e23278c7": {
+    "sm_120": [
+     {
+      "level": "builds",
+      "at": "b0cf999",
+      "mods": [
+       "ext-kernels",
+       "ext-kernels-window"
+      ],
+      "evidence": "RTX 5090: the kernels module's hook ported to upstream master 8e23278c7 (port milestone 1, an owner run), built by mods apply as port-master-20261128 (CMAKE_CUDA_ARCHITECTURES=120). Recorded, not a grant: hooks off = the stock 8e23278c7 build (the run folder's session-ab replies). Missing for checked: GGML_CUDA_EXT_KERNELS_CHECK 0 differ with a kernel list of this base (none exists yet)"
+     }
+     ,{
+      "level": "builds",
+      "at": "55233d4",
+      "mods": [
+       "spec-draft-early",
+       "inject-dev-wait",
+       "sched-spin"
+      ],
+      "evidence": "RTX 5090: the host module on 8e23278c7 (three switches, off by default, labelled untested), built by mods apply from arkey_ie_mods 55233d4 as port-master-host-20261128 (an owner run). What ran on this chip, recorded and not a grant: session-ab --count-only, 3 turns of public-lcb24, Inkling 2 Mini NVFP4 with the DFlash2 draft, replies identical 3/3 turns against the port build (port-master-20261128, switches unset) for the new build with every switch unset, for each switch alone (LLAMA_SPEC_DRAFT_EARLY, LLAMA_INJECT_DEV_WAIT, GGML_CUDA_SCHED_SPIN) and for all three on (inkling-host-patches-20261128/06b-session-ab-check.out); not timed. Missing for checked: none of the three has a check mode"
+     }
+     ,{
+      "level": "builds",
+      "at": "2031568",
+      "mods": [
+       "fattn-bias-vec"
+      ],
+      "evidence": "RTX 5090: the attn module on 8e23278c7 (GGML_CUDA_FATTN_BIAS_VEC, off by default, labelled untested): its vec instances compiled for sm_120a (q8_0-q8_0, 2/4/8 columns, 0 spills), built by mods apply from arkey_ie_mods 2031568 (an owner run). Recorded, not a grant: switch unset replies identical 6/6, switch on (8 and 32 columns) 0/6 (02-ab-check.out); session-ab timed deep 73-turn session, replies 1/73 identical so no speed delta is given (T2-deep-timed.out); not proposed. attn.patch is shared with tile-q8 and changed through e79d01c; bias-vec was not re-checked on the later build. Missing for checked: no check mode; switch on is different arithmetic from the tile kernel: unproven, not exact"
+     }
+     ,{
+      "level": "builds",
+      "at": "119e70e",
+      "mods": [
+       "tile-q8"
+      ],
+      "evidence": "RTX 5090 (sm_120a): the attn module's tile-q8 on 8e23278c7 (GGML_CUDA_FATTN_TILE_Q8, on value 2, off by default, labelled untested); code e79d01c built by mods apply as tile-q8c-20261129 (an owner run), row metadata at 119e70e. What ran on this chip, recorded and not a grant: =2 replies identical to the switch-off build, count-only 6/6 turns public-lcb24 and 3/3 deep turns (19/20-ab-check-tq8c.out); test-backend-ops FLASH_ATTN_EXT 4548/4548 unset, =1, =2 (22-*.out); session-ab timed, replies identical in every run (24/24, 73/73): deep 73-turn session to 258k, warm decode 105.0 -> 120.5 tok/s, +15.5 [95% CI +14.2, +16.7] over 2 pairs (T5-deep-confirm-tq8.out; T4 one pair 105.4 -> 120.8), shallow 24 turns 219.0 -> 225.7 one pair (T3-shallow-timed-tq8.out); 400 W, 262,144 context, Q8_0 K/V, one session: machine-specific. =1 (no f16 scratch, ~1 GiB freed) changes replies (layout, cause not found). Missing for checked: no check mode; no device check for devices without fast fp16 (a set switch aborts there)"
+     }
+     ,{
+      "level": "builds",
+      "at": "3b9d97b",
+      "mods": [
+       "fast-input-fill",
+       "spec-prompt-incr"
+      ],
+      "evidence": "RTX 5090: two host-module switches on 8e23278c7, off by default, labelled untested: fast-input-fill (LLAMA_FAST_INPUT_FILL, the verify pass's dense causal mask and relative-position indices written into the host input buffer from cell positions read once) and spec-prompt-incr (LLAMA_SPEC_PROMPT_INCR, the draft's prompt-text copy extended from the last step's); built by mods apply from arkey_ie_mods 3b9d97b as hostfill-20261129 with the kernels, host and attn modules (an owner run). What ran, recorded and not a grant: CPU only, the engine-tree tests test-kv-cache (stock and fast fills byte-equal in 3,873 cases) and test-server-component text_incr; nothing on this chip yet (count-only identity and timed commands wait in the run folder). Missing for checked: no check mode; no reply identity measured"
+     }
+     ,{
+      "level": "builds",
+      "at": "90b4490",
+      "mods": [
+       "graph-variants",
+       "graph-async-inst",
+       "output-reserve",
+       "ckpt-last",
+       "graph-cache"
+      ],
+      "evidence": "RTX 5090 (sm_120a): five switches on 8e23278c7, off by default, labelled untested: graph-variants and graph-async-inst (kernels module), output-reserve and ckpt-last (host module), graph-cache (state module); the same patches built clean for CMAKE_CUDA_ARCHITECTURES=120 (llama-server, test-backend-ops) in an owner run (build3.log), mods apply build absorb-h-20261204 queued (an owner run). Nothing ran on this chip yet: count-only identity H-02 / H-03 wait in the run folder. Missing for checked: the check modes' runs (GGML_CUDA_GRAPH_VARIANTS_CHECK, LLAMA_CKPT_LAST_CHECK, LLAMA_GRAPH_CACHE_CHECK) and reply identity"
+     }
+     ,{
+      "level": "builds",
+      "at": "8b54c2a",
+      "mods": [
+       "sched-async-inputs",
+       "sched-pack-inputs",
+       "pack-scatter",
+       "kv-pad-pow2",
+       "draft-health",
+       "prompt-logprobs"
+      ],
+      "evidence": "RTX 5090 (sm_120a): six more pieces on 8e23278c7, off by default (draft-health and prompt-logprobs engaged only by log verbosity 4 or a request field), labelled untested: sched-async-inputs and sched-pack-inputs (host module) and pack-scatter (kernels module), ported from b12681, kv-pad-pow2 (kv module), draft-health and prompt-logprobs (host module); the patches built clean for CMAKE_CUDA_ARCHITECTURES=120 in an owner run (build4.log, build5.log); mods apply build absorb-h2-20261204 is H-04 (an owner run). Nothing ran on this chip: count-only identity H-05 waits in the run folder. Missing for checked: GGML_SCHED_ASYNC_INPUTS_CHECK 0 differ on this base and reply identity"
+     }
+     ,{
+      "level": "builds",
+      "at": "ea9eef1",
+      "mods": [
+       "draft-pinned"
+      ],
+      "evidence": "RTX 5090 (sm_120a): host mod draft-pinned on 8e23278c7 (arkey_ie_mods absorb-T-ext-pin ea9eef1), off by default (LLAMA_DRAFT_POLICY_DETERMINISTIC=1 resets the n-gram drafters' learned state each request), labelled untested: compiles with the host module (g++ -fsyntax-only of common/speculative.cpp); the build absorb-t-20261204 (an owner run T-01) and its pinned identity run T-G1 pending"
      }
     ]
    }

@@ -18,6 +18,8 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import re
+import sys
 
 FLAGS = ["-shared", "-fPIC", "-O2", "-std=c++17"]
 HEADER = "file,cubin_size,context_handle,module_id,pid\n"  # cuda_counter_stream.catalog reads the first three
@@ -42,6 +44,35 @@ def sdk(python:str | None) -> tuple[Path, Path] | None:
     if (root / "include/cupti.h").is_file() and libraries:
       return root / "include", libraries[0].resolve()
   return None
+
+
+def routing_observer(out:Path, rows:dict, manifest:Path, *, test=False):
+  """Build a passive host-check observer for one sealed set of select→consumer pairs."""
+  found=sdk(sys.executable)
+  if not found: raise ValueError("no CUPTI SDK for routing observer")
+  if not rows: raise ValueError("no router ABI")
+  specs=[]
+  for symbol,r in rows.items():
+    if not all(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*",s) for s in (symbol,r["consumer"])):
+      raise ValueError("invalid route symbol")
+    pairs=r["width"]*r["top_k"]
+    if not 0<pairs or (2*pairs+1)*4>r["bytes"]: raise ValueError("inconsistent route buffer size")
+    specs.append('{"%s","%s",%d,%d}'%(symbol,r["consumer"],r["bytes"],pairs))
+  out=out.resolve()
+  out.mkdir(exist_ok=False)
+  src=Path(__file__).with_suffix(".cpp")
+  lib=out/"observer.so"
+  args=["g++",*FLAGS,"-DBB_ROUTE_ROWS="+",".join(specs),str(src),"-I"+str(found[0]),str(found[1]),
+        "-Wl,-rpath,"+str(found[1].parent),"-o",str(lib)]
+  if test:
+    args.remove("-shared")
+    args.insert(1,"-DBB_ROUTE_TEST")
+  subprocess.run(args,check=True,timeout=90)
+  pins={str(f):hashlib.sha256(f.read_bytes()).hexdigest() for f in (src,lib,found[1],manifest.resolve())}
+  record={"schema":"boltbeam.route_observation.v1","test":test,"command":args,"files":pins,"rows":rows,
+          "switches":{"CUDA_INJECTION64_PATH":str(lib),"BOLTBEAM_ROUTE_OUT":str(out/"ids.txt")}}
+  (out/"capture_identity.json").write_text(json.dumps(record,indent=1)+"\n")
+  return record["switches"]
 
 
 def capture(argv:list[str], env:dict[str, str], out:Path, *, python:str | None = None, timeout_s:float = 3600.0) -> list[dict]:

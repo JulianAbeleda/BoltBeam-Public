@@ -145,13 +145,22 @@ use the same comment stripping as Go and count against the same cap. Blank lines
 count. Tests do not count. `tools/` is reported but not budgeted. The cap is written in the header of
 `sz.py`, with the reason for the number.
 
-A commit over the cap is refused. Raising the cap is a decision, not a fix. The code has to earn the lines,
+A commit over the cap is refused. Raising the cap is a decision, not a fix. The CX-RC selected-manifest head-boundary connection has an explicit coordinator decision
+to raise 98,626 to 98,686 (+60 measured: collectors+3/workflow+57), preserving unknown bytes/joins,
+backend separation and strict publication ABI proof; the full actual table is in its commit/docs.
+ The CX-RC existing-native855 extent connection has an explicit coordinator decision
+to raise 98,432 to 98,595 (+163 measured: adapters+31/search+132) for generic checked extent
+arithmetic/bounds, lossless v3 lists, selected-server compiled/source capability and captured relations.
+No authority moved or unbudgeted code shift; full actual table and evidence scope are in its commit.
+ The CX-RC resolved-view capture change has an explicit coordinator decision
+to raise 98,363 to 98,432 (+69 measured), all in the existing search owner; the full
+table and validation evidence are in its commit, with no authority relocation. The code has to earn the lines,
 and the commit that raises the cap shows the table in its message.
 
 Line count is not the main metric. Duplicated knowledge is. `sz.py` keeps a short list of authorities, each
 with the one module that owns it: the ggml type table, the block layouts, the role vocabulary, the measured
 chip peaks, the dispatch-floor and noisy constants, the correctness tolerance, the vendor rows, and the kernel
-classification (`data/kernel_kinds.json`, read by `collectors/kernel_kind.py`). A second definition of one
+classification (`data/kernel_registry.json`, read by `collectors/kernel_kind.py`). A second definition of one
 of them anywhere else in `boltbeam/` or `tools/` fails the check, with its file and line. Only definitions
 count: assignments, dict, tuple, list and set literals, and numeric tolerance arguments. A mention in a
 comment or a doc does not.
@@ -184,3 +193,98 @@ The apparatus boundary record (`apparatus-boundary-20261011.md`, on `dev`) lists
 analysis, runtime and policy helpers retained on dev with their tests. The packed-quant oracle
 and descriptor-policy reproduction module commands also live on dev. Main retains the product
 CLI, screen and their subprocess drivers; importing a helper only from a test does not admit it to main.
+
+### Historical exactness diagnostics, Dec 11 2026
+
+The coordinator approved 104,260 to 104,360 (+100 measured) for the E0 diagnostic mode of
+`region-round-verify`. Use `--check-log LOG --request REQUEST --check-history HISTORY --out FRESH_JSON`
+on a frozen single-slot recording with one startup task. HISTORY is a JSON array of
+`{"kind":"native","path":"old.log","dependency":"why it mattered"}` or
+`{"kind":"control","path":"ladder.json"}` rows. Paths are relative to HISTORY. Each
+report includes its command and snapshot hashes. The adapter owns the log formats.
+Use cumulative `elapsed_us=N` on native CHECK records when available. Earlier logs yield null for
+per-entry costs. Sparse reports bound first failure between the last clean count plus one
+and the first failing count minus its cumulative differences plus one. A proposed cap doubles
+the largest upper bound as an exploratory safety margin for each entry and depth band.
+This cannot prove that unobserved inputs are safe. No checks are skipped. The mode
+does not accept rounds, change tests or move authorities. The commit includes the full size table.
+
+The S5 integration on Dec 11 raises the measured budget from 104,360 to 104,470
+by coordinator decision. It restores detailed port fallback attribution and
+CUPTI configuration counts to the unified registry branch. One admission
+check protects guarded trace comparisons and round reports. The full table is
+in the commit. No authority moved outside the budget.
+
+Dec 11, 2026. S3 restores the compiled schedule reader and structural
+comparison on the shared registry branch. The coordinator accepted 301
+measured lines (104470 to 104771). Extract and the first ladder check use
+one reader so unsupported facts and duplicate symbols receive consistent
+treatment. The commit includes the full table.
+
+Dec 11, 2026. The compiled comparison and first ladder check share a single
+decision on missing and differing facts. After sharing the PDL reader, the
+coordinator accepted two measured lines (104771 to 104773) for this gate.
+The full table is in the commit.
+
+Dec 11, 2026. The coordinator accepted 22 measured lines (104773 to
+104795) to separate executed loads from compiled sites and carry the
+observations into extract. Stall, PDL and memory analysis now share
+source validation. The commit includes the size table.
+
+### E0 count intervals and host slices
+
+Supply `--check-period P` only when the engine is known to report ordinals 1,
+1+P, 1+2P, and so on. For an intact prefix, `summary.depth_work` bounds
+the checks per observed entry and per depth band. It also estimates what
+the same observed work would cost in checks if a historical K were applied
+separately in each band. Session timing and this diagnostic share depth
+cuts. Startup includes engine initialization and has its own bucket. A
+history fill before a selected subspan and the final repeated warmup are
+unarmed. An open turn is classified by full input tokens when it begins.
+A report anchors exactly one check. Missing checks between two reports can
+be anywhere in the intervening armed bands, with zero to P−1 more checks
+after the last report. The joint bounds account for those shared intervals.
+Do not add the individual band maxima or minima.
+
+Use `--require-check-profile` together with the period to require every
+ordinal and a matching shutdown summary. `summary.host_profile` contains
+per-entry totals in ms, ms per check, transfer bytes and disjoint host
+slices in ns. Dispatch time is CPU time spent submitting work. Read GPU
+activity separately. No count estimate or timing summary supplies an
+acceptance verdict.
+
+Dec 12, 2026. The coordinator accepted 105 measured lines (104795 to
+104900) for this E0 diagnostic, including shared depth cuts, joint count
+bounds and closed host profiles. The commit includes the full size table.
+
+Dec 12, 2026. Coordinator approved 58 measured lines (104900 to 104958)
+for an isolated CHECK window with server-bound GPU activity and log linkage.
+The commit includes the size table.
+
+Dec 12, 2026. Coordinator measured and approved 7 lines, 104958 to 104965,
+for cross-build payload comparison. Engine verification stays separate.
+
+Dec 12 2026 E0. The coordinator approved 104965 to 105112 (+147 measured) for offline
+native staging refresh. Inputs include the existing typed extract, window-scoped Nsight
+launches and digest-bound captured weight bytes. The change grants no execution capability,
+acceptance or cross-build proof. The commit has the size table.
+
+Dec 12 2026 E1. The coordinator approved 105112 to 105177 (+65 measured).
+Use `region-round-verify --checker-pair session_ab.json` on a two-arm CHECK run
+with the host first and device second. The reader requires identical work, full
+final counts and worst errors, and rejects fallback, flips and incomplete logs.
+This diagnostic grants no install or cross-build proof. The size table is in the commit.
+
+Dec 12 2026 E2. The coordinator approved 105177 to 105262 (+85 measured).
+An armed all-hand round may request exact_capture.coverage with an explicit k,
+rule entry_depth_band and depths keyed by turn label. The driver rejects
+unqualified builds before replay. It checks actual server depths against the
+turns, keeps startup separate and requires full physical checks. The size
+table is in the commit. No E2 build is admitted by this change.
+
+Dec 12 2026 checker qualification. The coordinator approved 105262 to 105316
+(+54 measured). The checker-pair diagnostic accepts a third, capped arm to
+compare actual matches against uncapped counts. A partial diagnostic window
+does not qualify as full-depth coverage. Use region-round-verify --checker-control
+with the refused session and output:ID, state:ID or arithmetic:ID to audit the
+first differing check. Failure to load a kernel cannot satisfy the control.

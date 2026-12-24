@@ -17,10 +17,7 @@ func runningBody(f Facts, width int) string {
 	p := seam.ReadProgress(f.Tail)
 	var b strings.Builder
 	b.WriteString(runHeadline(f) + "\n\n")
-	count := ""
-	if p.Total > 0 && !p.Setup { // the setup stages are not steps: never "0 of N"
-		count = fmt.Sprintf("%d of %d", min(p.Done+1, p.Total), p.Total)
-	}
+	count := progressCount(p, !p.Setup)
 	if p.Repeats > 1 { // a repeated run: which of its runs this is
 		count = strings.TrimSpace(fmt.Sprintf("run %d of %d  %s", p.Repeat, p.Repeats, count))
 	}
@@ -49,12 +46,7 @@ func runningBody(f Facts, width int) string {
 	}
 	fmt.Fprintf(&b, "  %s…   %s\n", now, stMuted.Render(took))
 	doneLines := 0
-	if done := p.DoneStages(); len(done) > 0 { // what is done, by the words' own stage names
-		names := make([]string, len(done))
-		for i, k := range done {
-			names[i] = stageWord(k)
-		}
-		line := hang(glyphPass+" "+strings.Join(names, " · "), 2, width)
+	if line := progressDone(p, width); line != "" {
 		doneLines = strings.Count(line, "\n") + 1
 		b.WriteString(paint(stMuted, line) + "\n")
 	}
@@ -100,29 +92,20 @@ func runHeadline(f Facts) string {
 // jobLayout is the job's GPU layout after its engine: its --layout when the job has one, else Setup's; nothing for one
 // GPU, so a one-GPU run reads as it always has.
 func jobLayout(f Facts) string {
-	if f.Job != nil {
-		for i, a := range f.Job.Argv {
-			if a == "--layout" && i+1 < len(f.Job.Argv) {
-				if f.Job.Argv[i+1] == "one" {
-					return ""
-				}
-				g := f
-				g.Layout = f.Job.Argv[i+1]
-				return " · " + layoutLabel(g)
-			}
+	if layout, ok := f.jobFlag("--layout"); ok {
+		if layout == "one" {
+			return ""
 		}
+		f.Layout = layout
+		return " · " + layoutLabel(f)
 	}
 	return layoutSuffix(f)
 }
 
 // jobMeasurement is how the job times roles: its --role-time, else (auto) what Setup resolves to, as the picker words it.
 func jobMeasurement(f Facts) string {
-	if f.Job != nil {
-		for i, a := range f.Job.Argv {
-			if a == "--role-time" && i+1 < len(f.Job.Argv) {
-				return map[string]string{"in-model": "in-model", "generic": "generic (kernel timer)"}[f.Job.Argv[i+1]]
-			}
-		}
+	if roleTime, ok := f.jobFlag("--role-time"); ok {
+		return map[string]string{"in-model": "in-model", "generic": "generic (kernel timer)"}[roleTime]
 	}
 	if o := f.measurementOption(); o != nil {
 		return o.Label
@@ -146,14 +129,39 @@ func measurementSentence(m *seam.Measurement) string {
 
 // jobEngine is the engine the job was started with (--provider), else the chosen one.
 func jobEngine(f Facts) string {
+	if engine, ok := f.jobFlag("--provider"); ok {
+		return engine
+	}
+	return f.Engine
+}
+
+func (f Facts) jobFlag(name string) (string, bool) {
 	if f.Job != nil {
-		for i, a := range f.Job.Argv {
-			if a == "--provider" && i+1 < len(f.Job.Argv) {
-				return f.Job.Argv[i+1]
+		for i, arg := range f.Job.Argv {
+			if arg == name && i+1 < len(f.Job.Argv) {
+				return f.Job.Argv[i+1], true
 			}
 		}
 	}
-	return f.Engine
+	return "", false
+}
+
+func progressCount(p seam.Progress, show bool) string {
+	if show && p.Total > 0 {
+		return fmt.Sprintf("%d of %d", min(p.Done+1, p.Total), p.Total)
+	}
+	return ""
+}
+
+func progressDone(p seam.Progress, width int) string {
+	done := p.DoneStages()
+	if len(done) == 0 {
+		return ""
+	}
+	for i, stage := range done {
+		done[i] = stageWord(stage)
+	}
+	return hang(glyphPass+" "+strings.Join(done, " · "), 2, width)
 }
 
 // failedBody is a run that stopped: the step that failed and why, in one sentence. What stands behind the

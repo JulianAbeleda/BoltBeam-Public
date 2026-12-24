@@ -259,12 +259,12 @@ LINKAGE_NOTE = ("mul_mat_vec_q is `static` in mmvq.cu; that one word is removed 
                 "exports the kernel. No other change to the engine's source.")
 
 
-def template_parameters(text:str) -> list[tuple[str, str, str | None]]:
+def template_parameters(text:str, kernel:str = "mul_mat_vec_q") -> list[tuple[str, str, str | None]]:
   """The kernel's template parameters as the source declares them, (type, name, default): the `template <...>`
-  line right before `__global__ void mul_mat_vec_q(`. The adapter sets the first four (type, ncols_dst, has_fusion,
+  line right before `__global__ void <kernel>(`. The mmvq adapter sets the first four (type, ncols_dst, has_fusion,
   small_k) and names any further ones at their declared defaults, so the instantiation it compiles and the symbol
-  it looks for are the same one, whatever the source's arity."""
-  m = re.search(r"template\s*<([^>]*)>\s*(?:__launch_bounds__\([^\n]*\)\s*)?(?:static\s+)?__global__\s+void\s+mul_mat_vec_q\(", text)
+  it looks for are the same one, whatever the source's arity; region_timer does the same for a stock row's kernel."""
+  m = re.search(r"template\s*<([^>]*)>\s*(?:__launch_bounds__\([^\n]*\)\s*)?(?:static\s+)?__global__\s+void\s+" + re.escape(kernel) + r"\(", text)
   if not m:
     return []
   out = []

@@ -112,17 +112,12 @@ func (c Client) tuneArgs(model, engine, build string, extra []string) []string {
 	if build != "" {
 		args = append(args, "--build", build)
 	}
-	for _, pl := range c.Places() {
-		args = append(args, "--facts-root", pl.Dir)
-	}
-	return args
+	return c.factsArgs(args)
 }
 
 // Tune reads this machine's values for the engine's knobs, from facts only: no engine starts, a few seconds of CPU.
 func (c Client) Tune(model, engine, build string, extra ...string) (*Tune, error) {
-	var t Tune
-	_, _, err := c.decode(&t, nil, "boltbeam.workflow.screen", c.tuneArgs(model, engine, build, extra)...)
-	return &t, err
+	return readValue[Tune](c, "boltbeam.workflow.screen", c.tuneArgs(model, engine, build, extra)...)
 }
 
 // TuneArgv is the measure job: the sweeps on this machine's GPU, progress lines, then the page.

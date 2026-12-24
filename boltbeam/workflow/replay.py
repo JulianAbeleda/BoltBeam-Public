@@ -21,7 +21,6 @@ The table is built once, as cells, and every renderer (the text summary, the HTM
 """
 from __future__ import annotations
 
-import json
 import pathlib
 import statistics
 from typing import Any
@@ -29,6 +28,7 @@ from typing import Any
 from boltbeam.collectors import replay_overhead
 from boltbeam.roofline.mamba2 import FormulaRefused
 from boltbeam.workflow import tie_out as tie
+from boltbeam.artifacts.run_io import load_manifest, optional_record
 from boltbeam.workflow.diff import DiffRefused, refuse_unless_same, row_changes  # the one authority for comparing runs
 
 PER = "per session"
@@ -42,13 +42,6 @@ LOST = (("prefill_above", "prefill above its ceiling"), ("recompute", "cache wor
 DIFF_SCHEMA = "boltbeam.replay_diff.v1"
 
 
-def _read(path:pathlib.Path) -> dict[str, Any]:
-  try:
-    return json.loads(path.read_text())
-  except (OSError, ValueError):
-    return {}
-
-
 # --- the standard -------------------------------------------------------------------------------------------------
 
 def standard(run:pathlib.Path, trace:dict[str, Any]) -> dict[str, Any] | None:
@@ -58,11 +51,10 @@ def standard(run:pathlib.Path, trace:dict[str, Any]) -> dict[str, Any] | None:
   from boltbeam.collectors import replay as rp
   from boltbeam.roofline.prefill_work import kv_bytes_per_token, recurrent_state_bytes
   from boltbeam.target.targets import get_target
-  from boltbeam.artifacts.run_io import load_manifest
   from boltbeam.roofline import limit
   from boltbeam.roofline.limit import run_bandwidth
   manifest = load_manifest(run)
-  profile = _read(run / "model_profile.json")
+  profile = optional_record(run / "model_profile.json")
   server = next((r for r in trace.get("rows") or [] if r.get("scope") == "server"), None)
   if server and (server.get("settings") or {}).get("speculative_config"):
     return None  # draft and verification work need their own model; the ordinary token roofline is not valid
@@ -136,9 +128,9 @@ def table(run:pathlib.Path, trace:dict[str, Any]) -> dict[str, Any] | None:
   s = standard(run, trace)
   clocked = (trace.get("server_gpus") or {}).get("telemetry_covers", True)  # a trace from before it was recorded: as then
   run_mhz = ((trace.get("telemetry") or {}).get("sm_mhz") or {}).get("mean") if clocked else None
-  captured = {t["i"] for t in (_read(run / "replay_capture.json").get("turns") or [])
+  captured = {t["i"] for t in (optional_record(run / "replay_capture.json").get("turns") or [])
               if not t.get("failed") and t.get("file") and
-              ((_read(run / t["file"]).get("lengths") or {}).get(str(t.get("prompt_n"))) or {}).get("rows")}
+              ((optional_record(run / t["file"]).get("lengths") or {}).get(str(t.get("prompt_n"))) or {}).get("rows")}
   out_rows, unmodelled, refused = [], set(), None
   try:
     ceilings = [turn_ceilings(s, r, run_mhz, clocked=clocked) if s else None for r in turns]
@@ -251,16 +243,16 @@ def headline_lines(h:dict[str, Any]) -> list[str]:
 def wheres(run:pathlib.Path, trace:dict[str, Any]) -> list[dict[str, Any]]:
   """Keep benchmark evidence separate from validated server attribution, including when no repeat band exists."""
   from boltbeam.collectors import replay as rp
-  cap = _read(run / rp.CAPTURE)
+  cap = optional_record(run / rp.CAPTURE)
   turns = {r["i"]: r for r in trace.get("rows") or [] if r.get("scope") == "turn"}
-  paired = rp.pair_turns(trace, _read(run / rp.PROFILED))  # the verdict's instrument: the server itself, native and profiled
+  paired = rp.pair_turns(trace, optional_record(run / rp.PROFILED))  # the verdict's instrument: the server itself, native and profiled
   out = []
   for t in cap.get("turns") or []:
     head = f"Turn {t['i']} ({t['name']})"
     if t.get("failed"):
       out.append({"title": head, "status": "failed", "words": f"{head}: not captured: {t['failed'][-200:]}"})
       continue
-    attr = (_read(run / t["file"]).get("lengths") or {}).get(str(t["prompt_n"]))
+    attr = (optional_record(run / t["file"]).get("lengths") or {}).get(str(t["prompt_n"]))
     if not attr or not attr.get("rows"):
       out.append({"title": head, "status": "unmeasured", "words": f"{head}: no attributed benchmark rows."})
       continue
@@ -310,14 +302,13 @@ def decode_where(run:pathlib.Path, trace:dict[str, Any]) -> dict[str, Any] | Non
   depth beside what no role took."""
   from boltbeam.collectors import replay as rp
   from boltbeam.collectors.arkey_role_time import loss
-  from boltbeam.artifacts.run_io import load_manifest
   from boltbeam.roofline import limit
-  d = _read(run / rp.CAPTURE).get("decode")
+  d = optional_record(run / rp.CAPTURE).get("decode")
   if not d:
     return None
   if d.get("failed"):
     return {"status": "failed", "words": f"Decode at {d['context']:,}: not captured: {d['failed'][-200:]}"}
-  profile = _read(run / "model_profile.json")
+  profile = optional_record(run / "model_profile.json")
   if refused := limit.decode_refused(profile, run):  # the decode report's rule: no formula limit for a Mamba2 hybrid
     return {"status": "refused", "words": f"Decode at {d['context']:,}: no limit: {refused}"}
   s = standard(run, trace)
@@ -326,7 +317,7 @@ def decode_where(run:pathlib.Path, trace:dict[str, Any]) -> dict[str, Any] | Non
   ceil = limit.measured_vs_ceiling({**load_manifest(run), "workload": "decode"}, profile, run)
   limit = decode_ms_per_token(s, d["context"])
   from boltbeam.collectors.capture_scope import for_decode
-  capture = _read(run / d["file"])
+  capture = optional_record(run / d["file"])
   got = loss(ceil.get("_roles") or [], capture, limit, for_decode(run, capture))
   if not got or got.get("status") != "measured":
     return {"status": "unmeasured", "words": f"Decode at {d['context']:,}: unmeasured: {(got or {}).get('reason') or 'no attributed rows'}"}
@@ -357,7 +348,7 @@ def loss_block(run:pathlib.Path, manifest:dict[str, Any], base:dict[str, Any]) -
   if (run/ARTIFACT).exists():
     from boltbeam.workflow.forced_replay import loss_block as forced
     return forced(run,base)
-  trace = _read(run / "timing_trace.json")
+  trace = optional_record(run / "timing_trace.json")
   t = table(run, trace)
   out = {**base, "workload": "replay", "per": PER, "runtimes": [], "roles": [], "tie_out": None, "where_token_goes": None,
          "replay": t}
@@ -367,7 +358,7 @@ def loss_block(run:pathlib.Path, manifest:dict[str, Any], base:dict[str, Any]) -
   h = t["headline"]
   t["wheres"] = wheres(run, trace)
   t["decode_where"] = decode_where(run, trace)
-  cap = _read(run / "replay_capture.json")
+  cap = optional_record(run / "replay_capture.json")
   t["evidence_words"] = "Replay timings: server metrics and client clocks."
   t["not_captured"] = cap.get("not_captured")
   server = next((r for r in trace.get("rows", []) if r.get("scope") == "server"), {})
@@ -433,8 +424,7 @@ def cross(a:pathlib.Path, b:pathlib.Path) -> dict[str, Any]:
   """Two engines replaying the same trace on the same target, turn by turn: whether each turn held the same work
   (its prefix within WORK_MATCH, the same reply length), and each engine's time against its own roofline. Refused,
   naming the field, when the trace or the target differ."""
-  from boltbeam.artifacts.run_io import load_manifest
-  ta, tb = _read(a / "timing_trace.json"), _read(b / "timing_trace.json")
+  ta, tb = optional_record(a / "timing_trace.json"), optional_record(b / "timing_trace.json")
   refuse_unless_same([("workload", ta.get("workload"), tb.get("workload")),
                       ("replay trace sha256", (ta.get("replay_trace") or {}).get("sha256"), (tb.get("replay_trace") or {}).get("sha256")),
                       ("target", load_manifest(a).get("target_id"), load_manifest(b).get("target_id"))])
@@ -480,11 +470,10 @@ def diff(a:pathlib.Path, b:pathlib.Path, *, bands:dict | None = None) -> dict[st
   Refused, naming the field, when the trace's sha256, the model or the target differ. Two prefill or decode audits
   are the engine-upgrade audit (workflow/diff.audit), on the same refusal and row rules."""
   from boltbeam.workflow import diff as engine_diff
-  from boltbeam.artifacts.run_io import load_manifest
   ma, mb = load_manifest(a), load_manifest(b)
   if ma.get("workload") in ("prefill", "decode") or mb.get("workload") in ("prefill", "decode"):
     return engine_diff.audit(a, b, bands=bands)
-  ta, tb = _read(a / "timing_trace.json"), _read(b / "timing_trace.json")
+  ta, tb = optional_record(a / "timing_trace.json"), optional_record(b / "timing_trace.json")
   refuse_unless_same([("workload", ta.get("workload"), tb.get("workload")),
                       ("replay trace sha256", (ta.get("replay_trace") or {}).get("sha256"), (tb.get("replay_trace") or {}).get("sha256")),
                       ("model", ma.get("model_id"), mb.get("model_id")), ("target", ma.get("target_id"), mb.get("target_id"))])

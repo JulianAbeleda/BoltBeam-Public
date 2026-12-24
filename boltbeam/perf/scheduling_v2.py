@@ -2,15 +2,13 @@
 from __future__ import annotations
 
 import math
-import json
-import os
-import pathlib
+from pathlib import Path
 import statistics
-import tempfile
 from dataclasses import dataclass
 from typing import Any, Mapping
 
 from boltbeam.artifacts.base import sha256_json
+from boltbeam.perf._freeze import freeze_prediction
 from boltbeam.perf.calibration import Interval
 from boltbeam.perf.isa_graph import ISAGraph
 
@@ -89,24 +87,10 @@ def predict_scheduling_v2(graph: ISAGraph, *, workgroups: int, model: Scheduling
   return {**body, "prediction_id": sha256_json(body)}
 
 
-def freeze_scheduling_v2(prediction: Mapping[str, Any], output: str | pathlib.Path) -> dict[str, Any]:
+def freeze_scheduling_v2(prediction: Mapping[str, Any], output: str | Path) -> dict[str, Any]:
   if prediction.get("schema") != "boltbeam.mmq_prediction.v2" or prediction.get("holdout_timing_used") is not False:
     raise ValueError("only timing-free v2 predictions may freeze")
-  body = {"schema": "boltbeam.mmq_prediction_freeze.v2", "prediction": dict(prediction),
-          "frozen_before_holdout_read": True}
-  artifact = {**body, "freeze_id": sha256_json(body)}
-  path = pathlib.Path(output)
-  if path.exists(): raise FileExistsError(path)
-  path.parent.mkdir(parents=True, exist_ok=True)
-  fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
-  try:
-    with os.fdopen(fd, "w") as file: json.dump(artifact, file, indent=2, sort_keys=True); file.write("\n")
-    os.replace(temporary, path)
-  except Exception:
-    try: os.unlink(temporary)
-    except FileNotFoundError: pass
-    raise
-  return artifact
+  return freeze_prediction(prediction, output, "boltbeam.mmq_prediction_freeze.v2", "frozen_before_holdout_read", make_parents=True)
 
 
 def _static_domains(case: Mapping[str, Any]) -> tuple[int, int]:

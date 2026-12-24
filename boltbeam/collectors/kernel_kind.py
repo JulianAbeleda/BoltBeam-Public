@@ -1,6 +1,6 @@
 """What a captured kernel is, by its name: the block (attention, recurrent), a weight GEMV no role took, or a helper.
 The capture tools report the names; the pairing walk, the attribution and the tie-out read this one classification.
-The words are data (data/kernel_kinds.json, first match wins, in the file's order), loaded once here."""
+The words are data (data/kernel_registry.json, first match wins, in the file's order), loaded once here."""
 from __future__ import annotations
 
 import json
@@ -10,10 +10,11 @@ from typing import Any
 
 def _load() -> dict[str, Any]:
   """The table, checked: every row names a kind the table lists (fail closed; a typo is no silent `other`)."""
-  t = json.loads((pathlib.Path(__file__).resolve().parent.parent / "data" / "kernel_kinds.json").read_text())
+  from boltbeam.core.refused import owner_rows
+  t = owner_rows(pathlib.Path(__file__).resolve().parent.parent / "data" / "kernel_registry.json")["labels"]
   bad = [r for r in t["words"] + t["prefixes"] if r["kind"] not in t["kinds"]] + ([] if t["unattributed"] in t["kinds"] else [t])
   if bad:
-    raise ValueError(f"data/kernel_kinds.json: a row names a kind the table does not list: {bad[0]}")
+    raise ValueError(f"data/kernel_registry.json: a row names a kind the table does not list: {bad[0]}")
   return t
 
 

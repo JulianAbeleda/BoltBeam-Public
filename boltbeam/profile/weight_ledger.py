@@ -91,6 +91,35 @@ def reads_per_token(role:Mapping[str, Any]) -> int:
   return count * int(role.get("experts_read") or role.get("n_expert") or 1) if role.get("n_expert") else count
 
 
+def _ngram_metadata(kv,arch):
+  """The n-gram head layout (one row per head, gathered): any of its head keys present. ngram_size (with conv_kernel)
+  alone is the older single-row layout (qwen4exp header-main.json): one table row a token, the plain row_gather below."""
+  return any(f"{arch}.ple.{key}" in kv for key in ("heads_per_ngram","head_offsets","head_vocab_sizes"))
+
+
+def indexed_embedding(kv,arch,name,dims,typ):
+  """Selected payload, distinct from resident storage. One row per n-gram head, shared by PLE consumers."""
+  if name!="per_layer_token_embd.weight" or not _ngram_metadata(kv,arch): return None
+  def field(key):
+    k=f"{arch}.{key}"
+    if k not in kv: raise WeightLedgerError(f"{name}: missing {k} for indexed gather")
+    return kv[k]
+  n,h,d=(field(k) for k in ("ple.ngram_size","ple.heads_per_ngram","embedding_length_per_layer_input"))
+  if any(type(v)!=int or v<1 for v in (n,h,d)) or n<2 or len(dims)!=2 or dims[0]!=d:
+    raise WeightLedgerError(f"{name}: invalid n-gram geometry or row width")
+  heads=(n-1)*h
+  offsets,sizes=field("ple.head_offsets"),field("ple.head_vocab_sizes")
+  for values,minimum in ((offsets,0),(sizes,1)):
+    if not isinstance(values,list) or len(values)!=heads or any(type(i)!=int or i<minimum for i in values):
+      raise WeightLedgerError(f"{name}: expected {heads} head offsets and vocabulary sizes")
+  ranges=sorted((o,o+s) for o,s in zip(offsets,sizes))
+  if ranges[-1][1]>dims[1] or any(a[1]>b[0] for a,b in zip(ranges,ranges[1:])):
+    raise WeightLedgerError(f"{name}: overlapping or out-of-bounds ranges require actual row IDs")
+  size=_physical_bytes(d,typ,tensor_name=name)
+  return dict(tensor_name=name,ngram_size=n,heads_per_ngram=h,selected_rows=heads,row_bytes=size,
+              logical_bytes_per_token=heads*size,resident_bytes=dims[1]*size)
+
+
 def _vector_like(dims:tuple[int, ...]) -> bool:
   return len(dims) <= 1 or min(int(d) for d in dims) < VECTOR_SIDE
 
@@ -104,6 +133,7 @@ def build(kv:Mapping[str, Any], tensors:Iterable[tuple[str, tuple[int, ...], int
           data_bytes:int | None = None, alignment:int = 32) -> dict[str, Any]:
   """Sort every tensor of the file into the limit's roles, an unclassified counted row, or a stated exclusion."""
   tensors = list(tensors)
+  gathers = []
   has_head = any(role_from_tensor_name(n, tuple(d)) == "lm_head" for n, d, *_ in tensors)
   k_used, drafts = _expert_used(kv, arch), draft_blocks(kv, arch)
   total = limit_bytes = limit_tensors = limit_stacks = 0
@@ -129,6 +159,13 @@ def build(kv:Mapping[str, Any], tensors:Iterable[tuple[str, tuple[int, ...], int
     role, pattern = role_from_tensor_name(name, dims), name_pattern(name)
     if name.startswith(drafts):
       exclude(".".join(name.split(".")[:2]) + ".*", "draft_layer", nbytes)
+      continue
+    if gather:=indexed_embedding(kv,arch,name,dims,typ):
+      gathers.append(gather)
+      exclude(pattern,"row_gather",nbytes,f"{gather['selected_rows']} selected rows, {gather['logical_bytes_per_token']} logical bytes/token outside the GEMM limit")
+      continue
+    if name=="per_layer_token_embd.scale" and _ngram_metadata(kv,arch) and dims==(1,) and GGML_TYPE_NAMES[typ]=="F32":
+      exclude(pattern,"small_vector",nbytes,"scalar applied after embedding lookup")
       continue
     if is_limit_role_tensor(name, dims):
       limit_tensors += 1
@@ -185,6 +222,7 @@ def build(kv:Mapping[str, Any], tensors:Iterable[tuple[str, tuple[int, ...], int
     "excluded": dropped, "excluded_bytes": sum(r["bytes"] for r in dropped),
     "unsized": unsized, "exclusion_rules": dict(EXCLUSIONS), "notes": notes,
   }
+  if gathers: out["indexed_gathers"]=gathers
   out["counted_bytes"] = limit_bytes + out["unclassified_bytes"]
   if data_bytes is not None and data_bytes > 0:
     out["file"] = {"data_bytes": int(data_bytes), "alignment": int(alignment), "padding_bytes": int(data_bytes) - total}
@@ -254,8 +292,70 @@ def facts(ledger:Mapping[str, Any] | None) -> dict[str, Any] | None:
   if not ledger:
     return None
   keep = ("total_bytes", "counted_bytes", "limit_role_bytes", "unclassified_bytes", "unclassified_tensors", "excluded_bytes")
-  return {**{k: ledger[k] for k in keep}, "line": summary_line(ledger),
+  return {**{k:ledger[k] for k in (*keep,"indexed_gathers") if k in ledger}, "line": summary_line(ledger),
           "unclassified": [{k: r[k] for k in ("pattern", "quant", "tensors", "count", "bytes", "classifier_role")}
                            for r in ledger["unclassified"]],
           "excluded": [{k: r[k] for k in ("pattern", "reason", "tensors", "bytes")} for r in ledger["excluded"]],
           "notes": list(ledger.get("notes") or [])}
+
+
+def _verify_weights(path):
+  """Return unique target weight objects, grouped by the operation that reads them."""
+  import json
+  from boltbeam.profile.gguf import header_of
+  with path.open("rb") as f:
+    magic = f.read(8)
+    if magic == b"NINFER\x00\x03":
+      length = int.from_bytes(f.read(8), "little")
+      if not 0 < length <= min(64 << 20, path.stat().st_size - 32):
+        raise ValueError("invalid NInfer object directory size")
+      f.seek(32)
+      doc = json.loads(f.read(length))
+  if magic.startswith(b"GGUF"):
+    h = header_of(str(path))
+    meta, arch = h["header"], h["architecture"]
+    if arch != "qwen4exp":
+      raise ValueError(f"verify weight roles unsupported for {arch}")
+    layers = meta[arch+".block_count"] - meta[arch+".nextn_predict_layers"]
+    total, used = meta[arch+".expert_count"], meta[arch+".expert_used_count"]
+    sizes = {name: size for name, _, _, size in h["tensors"]}
+    def group(prefix, names):
+      return sum(sizes[prefix + n] for n in names.split())
+    def layer(i):
+      p = f"blk.{i}."
+      gdn = p+"attn_qkv.weight" in sizes
+      return {
+        "hc": [group(p+"hc_"+kind+"_", "down.weight up.weight inject.weight norm.weight") for kind in ("attn", "ffn")],
+        "experts": group(p, "ffn_gate_inp.weight ffn_gate_inp_shexp.weight ffn_down_shexp.weight ffn_gate_shexp.weight ffn_up_shexp.weight"),
+        "bank": group(p, "ffn_gate_exps.weight ffn_up_exps.weight ffn_down_exps.weight"),
+        "recurrent" if gdn else "attention": group(p,
+          "ssm_a ssm_conv1d.weight ssm_dt.bias ssm_alpha.weight ssm_beta.weight attn_qkv.weight attn_gate.weight ssm_norm.weight ssm_out.weight"
+          if gdn else "attn_q.weight attn_k.weight attn_v.weight attn_output.weight attn_q_norm.weight attn_k_norm.weight indexer.q_proj.weight indexer.k_proj.weight indexer.q_norm.weight indexer.k_norm.weight")}
+    boundary = group("", "output.weight output_hc_norm.weight output_hc_down.weight output_hc_up.weight")
+  elif magic == b"NINFER\x00\x03":
+    cfg = doc["components"]["text"]["config"]
+    layers, total, used = (cfg[key] for key in ("num_hidden_layers", "num_experts", "num_experts_per_tok"))
+    objects = {o["id"]: o["bytes"] for o in doc["objects"]}
+    def group(prefix, names):
+      # Q/K/V and gate/up slices can share a single packed object.
+      ids = set()
+      for name in names.split():
+        b = doc["bindings"][prefix + name]
+        parts = b.get("parts", [b])
+        if not parts:
+          raise ValueError(f"empty binding {prefix}{name}")
+        ids.update(part["object"] for part in parts)
+      return sum(objects[key] for key in ids)
+    def layer(i):
+      p = f"text/layers/{i}/"
+      gdn = p+"gdn/query" in doc["bindings"]
+      return {
+        "hc": [group(p+kind+"_hc/", "down up inject norm") for kind in ("attention", "moe")],
+        "experts": group(p+"moe/", "router shared_score shared/down shared/gate shared/up"),
+        "bank": group(p+"moe/experts/", "gate up down"),
+        "recurrent" if gdn else "attention": group(p+"gdn/", "query key value z a_projection b_projection output convolution a_log dt_bias norm")
+          if gdn else group(p+"attention/", "query key value output output_gate query_norm key_norm index_query index_key index_query_norm index_key_norm")}
+    boundary = group("text/", "output_head final_hc/norm final_hc/down final_hc/up")
+  else:
+    raise ValueError("expected GGUF or NInfer v3 model")
+  return [layer(i) for i in range(layers)], total, used, boundary

@@ -16,36 +16,22 @@ authority.
 """
 from __future__ import annotations
 
-import hashlib, json, math, re
+import json, math
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
+from boltbeam.core.canonical import canonical_json as _canonical_json, sha256_hex
+from boltbeam.search._candidate_schema import (
+  strict_keys as _strict_keys, positive_int as _positive_int, validate_provenance, validate_target_identity,
+)
 from boltbeam.search.target_fact_keys import MAX_LOCAL_MEMORY, MAX_THREADS, read_target_limits
 
 FLASH_DECODE_CANDIDATE_SCHEMA_VERSION = "boltbeam.flash_decode_candidate.v1"
 REDUCE_STRUCTURES = frozenset({"staged", "inline"})
 # KV_BOTH stages K and V blocks in shared memory; K_ONLY stages K and reads V from global memory.
 STAGING_MODES = frozenset({"KV_BOTH", "K_ONLY"})
-_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 TargetCapabilityValidator = Callable[[dict[str, Any]], None]
-
-
-def _canonical_json(value: Any) -> str:
-  return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
-
-
-def _strict_keys(d: dict[str, Any], required: set[str], label: str) -> None:
-  if not isinstance(d, dict): raise ValueError(f"{label} must be an object")
-  missing, unknown = required - set(d), set(d) - required
-  if missing: raise ValueError(f"{label} missing fields {sorted(missing)}")
-  if unknown: raise ValueError(f"{label} has unknown fields {sorted(unknown)}")
-
-
-def _positive_int(value: Any, label: str) -> int:
-  if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
-    raise ValueError(f"{label} must be a positive int, got {value!r}")
-  return value
 
 
 def _optional_positive_int(value: Any, label: str) -> int | None:
@@ -62,11 +48,6 @@ def _power_of_two(value: int, label: str) -> int:
 def _one_of(value: Any, allowed: frozenset[str], label: str) -> str:
   if not isinstance(value, str) or value not in allowed:
     raise ValueError(f"{label} must be one of {sorted(allowed)}, got {value!r}")
-  return value
-
-
-def _nonempty_str(value: Any, label: str) -> str:
-  if not isinstance(value, str) or not value: raise ValueError(f"{label} must be a non-empty string")
   return value
 
 
@@ -238,16 +219,6 @@ class FlashDecodeCombineSpec:
     return tile.split_count * 4
 
 
-def _validate_target_identity(target: Any) -> dict[str, Any]:
-  _strict_keys(target, {"target_id", "backend", "arch", "subgroup_size", "resolved_target_hash"}, "target")
-  for field_name in ("target_id", "backend", "arch"):
-    _nonempty_str(target[field_name], f"target.{field_name}")
-  _positive_int(target["subgroup_size"], "target.subgroup_size")
-  if not isinstance(target["resolved_target_hash"], str) or not _SHA256_RE.fullmatch(target["resolved_target_hash"]):
-    raise ValueError("target.resolved_target_hash must be a lowercase SHA-256 hex digest")
-  return target
-
-
 def _normalize_payload(p: dict[str, Any]) -> dict[str, Any]:
   """Fill descriptor defaults so partial spellings canonicalize identically."""
   if not isinstance(p, dict): raise ValueError("flash_decode_candidate must be an object")
@@ -267,14 +238,10 @@ def _normalize_payload(p: dict[str, Any]) -> dict[str, Any]:
       raise ValueError("combine.lane_width must divide tile.Hd")
     normalized_combine = combine_spec.to_dict()
   provenance = p["provenance"]
-  _strict_keys(provenance, {"generator_id", "generator_revision", "schema_revision"}, "provenance")
-  for field_name in ("generator_id", "generator_revision", "schema_revision"):
-    _nonempty_str(provenance[field_name], f"provenance.{field_name}")
-  if provenance["schema_revision"] != FLASH_DECODE_CANDIDATE_SCHEMA_VERSION:
-    raise ValueError("provenance.schema_revision must match candidate schema_version")
+  validate_provenance(provenance, FLASH_DECODE_CANDIDATE_SCHEMA_VERSION)
   return {"schema_version": p["schema_version"],
           "descriptor": {"tile": tile.to_dict(), "combine": normalized_combine},
-          "target": _validate_target_identity(p["target"]),
+          "target": validate_target_identity(p["target"], "target"),
           "provenance": dict(provenance)}
 
 
@@ -324,7 +291,7 @@ class FlashDecodeCandidate:
 
   @property
   def candidate_hash(self) -> str:
-    return hashlib.sha256(self.canonical_json().encode("ascii")).hexdigest()
+    return sha256_hex(self.canonical_json().encode("ascii"))
 
   def to_dict(self) -> dict[str, Any]: return json.loads(self.canonical_json())
 

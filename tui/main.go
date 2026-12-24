@@ -178,51 +178,30 @@ func run(args []string, out, errOut io.Writer) int {
 
 func command(client seam.Client, store jobs.Store, target string, rest []string, out, errOut io.Writer) int {
 	name, args := rest[0], rest[1:]
-	need := func(n int) bool {
-		if len(args) < n {
+	switch name {
+	case "inspect", "ceiling", "run", "results", "emit", "start", "delete", "save", "stop", "tune", "offload", "recommend", "tail":
+		if len(args) == 0 {
 			fmt.Fprintln(errOut, usage)
-			return false
+			return 2
 		}
-		return true
 	}
 	switch name {
 	case "targets":
 		_, raw, err := client.Targets()
-		if err != nil {
-			return fail(out, err)
-		}
-		return emit(out, raw)
+		return emitResult(out, raw, err, 0)
 	case "chips":
 		_, raw, err := client.Chips()
-		if err != nil {
-			return fail(out, err)
-		}
-		return emit(out, raw)
+		return emitResult(out, raw, err, 0)
 	case "autoscan":
 		_, raw, err := client.Autoscan(len(args) > 0 && args[0] == "--remeasure")
-		if err != nil {
-			return fail(out, err)
-		}
-		return emit(out, raw)
+		return emitResult(out, raw, err, 0)
 	case "engines":
 		_, raw, err := client.Engines(false)
-		if err != nil {
-			return fail(out, err)
-		}
-		return emit(out, raw)
+		return emitResult(out, raw, err, 0)
 	case "inspect":
-		if !need(1) {
-			return 2
-		}
 		_, raw, err := client.Inspect(args[0])
-		if err != nil {
-			return fail(out, err)
-		}
-		return emit(out, raw)
+		return emitResult(out, raw, err, 0)
 	case "ceiling":
-		if !need(1) {
-			return 2
-		}
 		fs := flag.NewFlagSet("ceiling", flag.ContinueOnError)
 		fs.SetOutput(errOut)
 		target := fs.String("target", "", "chip id")
@@ -233,48 +212,20 @@ func command(client seam.Client, store jobs.Store, target string, rest []string,
 		}
 		// with a runs folder, the newest machine facts there set the memory speed: the same limit a run compares with
 		_, raw, err := client.Ceiling(args[0], *target, *context, client.Root != "")
-		if err != nil {
-			return fail(out, err)
-		}
-		return emit(out, raw)
+		return emitResult(out, raw, err, 0)
 	case "runs":
 		_, raw, err := client.List()
-		if err != nil {
-			return fail(out, err)
-		}
-		return emit(out, raw)
+		return emitResult(out, raw, err, 0)
 	case "run":
-		if !need(1) {
-			return 2
-		}
 		_, raw, err := client.Show(args[0])
-		if err != nil {
-			return fail(out, err)
-		}
-		return emit(out, raw)
+		return emitResult(out, raw, err, 0)
 	case "results":
-		if !need(1) {
-			return 2
-		}
 		_, raw, code, err := client.Results(args[0])
-		if err != nil {
-			return fail(out, err)
-		}
-		emit(out, raw)
-		return code
+		return emitResult(out, raw, err, code)
 	case "emit":
-		if !need(1) {
-			return 2
-		}
 		_, raw, err := client.Emit(args[0])
-		if err != nil {
-			return fail(out, err)
-		}
-		return emit(out, raw)
+		return emitResult(out, raw, err, 0)
 	case "start":
-		if !need(1) {
-			return 2
-		}
 		fs := flag.NewFlagSet("start", flag.ContinueOnError)
 		fs.SetOutput(errOut)
 		p := seam.Pipeline{Model: args[0]}
@@ -333,36 +284,18 @@ func command(client seam.Client, store jobs.Store, target string, rest []string,
 		}
 		return emit(out, raw)
 	case "delete":
-		if !need(1) {
-			return 2
-		}
 		if job, err := store.Status(args[0]); err == nil && job.Alive {
 			return fail(out, fmt.Errorf("run %s is still going; stop it first", args[0]))
 		}
 		raw, err := client.Delete(args[0])
-		if err != nil {
-			return fail(out, err)
-		}
-		return emit(out, raw)
+		return emitResult(out, raw, err, 0)
 	case "save":
-		if !need(1) {
-			return 2
-		}
 		_, raw, err := client.Save(args[0])
-		if err != nil {
-			return fail(out, err)
-		}
-		return emit(out, raw)
+		return emitResult(out, raw, err, 0)
 	case "saved":
 		_, raw, err := client.SavedRuns()
-		if err != nil {
-			return fail(out, err)
-		}
-		return emit(out, raw)
+		return emitResult(out, raw, err, 0)
 	case "stop":
-		if !need(1) {
-			return 2
-		}
 		job, err := store.Stop(args[0])
 		if err != nil {
 			return fail(out, err)
@@ -376,15 +309,8 @@ func command(client seam.Client, store jobs.Store, target string, rest []string,
 		}
 		var m seam.Mods // a refusal exits 1 with Python's sentence in refused: printed as it is
 		raw, code, err := client.ModsRaw(&m, append([]string{"mods"}, args...)...)
-		if err != nil {
-			return fail(out, err)
-		}
-		emit(out, raw)
-		return code
+		return emitResult(out, raw, err, code)
 	case "tune", "offload", "recommend": // MODEL then Python's own flags; the run folders' newest facts as the screens read them
-		if !need(1) {
-			return 2
-		}
 		model, flags := args[0], args[1:]
 		if abs, err := filepath.Abs(model); err == nil { // the seam runs in the checkout
 			model = abs
@@ -410,14 +336,8 @@ func command(client seam.Client, store jobs.Store, target string, rest []string,
 		return called(out, client, rest)
 	case "doctor":
 		raw, err := client.DoctorRaw()
-		if err != nil {
-			return fail(out, err)
-		}
-		return emit(out, raw)
+		return emitResult(out, raw, err, 0)
 	case "tail":
-		if !need(1) {
-			return 2
-		}
 		fs := flag.NewFlagSet("tail", flag.ContinueOnError)
 		fs.SetOutput(errOut)
 		lines := fs.Int("lines", 30, "lines of log")
@@ -437,13 +357,18 @@ func command(client seam.Client, store jobs.Store, target string, rest []string,
 	return 2
 }
 
-// called is one screen command through client.Call: its JSON as Python printed it, or the error object.
-func called(out io.Writer, client seam.Client, args []string) int {
-	raw, err := client.Call(args...)
+func emitResult(out io.Writer, raw []byte, err error, code int) int {
 	if err != nil {
 		return fail(out, err)
 	}
-	return emit(out, raw)
+	emit(out, raw)
+	return code
+}
+
+// called is one screen command through client.Call: its JSON as Python printed it, or the error object.
+func called(out io.Writer, client seam.Client, args []string) int {
+	raw, err := client.Call(args...)
+	return emitResult(out, raw, err, 0)
 }
 
 // absPaths is args with each of the path flags' values (--flag value or --flag=value) made absolute against the caller's

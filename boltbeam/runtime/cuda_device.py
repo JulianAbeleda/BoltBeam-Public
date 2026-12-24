@@ -17,6 +17,7 @@ the cubin load worked as built; the symbol matcher needed the prefix rule above,
 template parameter the adapter does not name.
 """
 from __future__ import annotations
+import contextlib
 
 import ctypes
 import hashlib
@@ -152,21 +153,29 @@ def template_arity(name:str) -> int | None:
   return count + 1
 
 
-def match_symbol(wanted:str, demangled:dict[str, str]) -> str | None:
-  """The mangled symbol for `wanted`, a plain name or a template instantiation, compared on the normalised names
-  (normalise_symbol), with or without the parameter list. A template instantiation also matches as a prefix:
-  `f<a, b>` matches `f<a, b, c>`, so an engine source with one more defaulted template parameter (mmvq.cu's
-  `halve_iters`) is still found; the caller records which symbol was matched."""
+def symbol_matches(wanted:str, demangled:dict[str, str]) -> list[str]:
+  """The mangled symbols that are `wanted`, a plain name or a template instantiation, on the normalised names
+  (normalise_symbol), with or without the parameter list: the exact one, else every one it is a prefix of (`f<a, b>` of
+  `f<a, b, c>`: a source with one more defaulted parameter, mmvq.cu's `halve_iters`); several are ambiguous."""
   bare = lambda s: re.sub(r"&(\w+)\([^()]*\)", r"&\1", normalise_symbol(s))  # noqa: E731  a function template argument: cu++filt prints &f, c++filt &(f(float))
   w = bare(wanted)
-  prefix = w[:-1] + "," if w.endswith(">") else None
-  exact = next((m for m, plain in demangled.items() if m == wanted or bare(kernel_name(plain)) == w), None)
-  if exact or prefix is None:
-    return exact
-  # several instantiations can share the prefix (mmvq.cu's halve_iters true and false): an ambiguous prefix
-  # has no match; the caller must request the actual instantiation
-  near = sorted(((normalise_symbol(plain), m) for m, plain in demangled.items() if bare(kernel_name(plain)).startswith(prefix)))
-  return near[0][1] if len(near) == 1 else None
+  exact = [m for m, plain in demangled.items() if m == wanted or bare(kernel_name(plain)) == w][:1]
+  return exact if exact or not w.endswith(">") else sorted((m for m, plain in demangled.items() if bare(kernel_name(plain)).startswith(w[:-1] + ",")), key=lambda m: normalise_symbol(demangled[m]))
+
+
+def match_symbol(wanted:str, demangled:dict[str, str]) -> str | None:
+  """The one symbol_matches symbol, else None (none, or several sharing the prefix)."""
+  return found[0] if len(found := symbol_matches(wanted, demangled)) == 1 else None
+
+
+def find_symbol(api:str, wanted:str, demangled:dict[str, str]) -> str:
+  """The one mangled symbol for `wanted` (symbol_matches); a RuntimeError naming the candidates when none or several match."""
+  if len(found := symbol_matches(wanted, demangled)) > 1:
+    raise RuntimeError(f"{api} module has more than one kernel matching {wanted!r}: {[kernel_name(demangled[m]) for m in found]}; name the arguments past it")
+  if not found:
+    raise RuntimeError(f"{api} module has no kernel {wanted!r}; " + (f"its kernels of that name, closest first: {near}" if (near := kernel_candidates(wanted, demangled))
+                                                                   else f"it has {sorted(demangled.values())[:8]}"))
+  return found[0]
 
 
 def kernel_name(plain:str) -> str:
@@ -188,11 +197,12 @@ def kernel_name(plain:str) -> str:
 
 
 def kernel_candidates(wanted:str, demangled:dict[str, str], limit:int = 8) -> list[str]:
-  """The kernels in a module that share `wanted`'s name before any `<`, for an error message; compiler helpers
-  ($__internal...) are left out. Sorted, at most `limit`."""
-  stem = wanted.split("<", 1)[0].strip()
-  names = sorted({kernel_name(plain) for plain in demangled.values() if "$__internal" not in plain and stem in plain})
-  return names[:limit]
+  """The kernels in a module that share `wanted`'s name before any `<`, for an error message, those sharing the most
+  leading template arguments first; compiler helpers ($__internal...) are left out. At most `limit`."""
+  args = lambda n: normalise_symbol(n).partition("<")[2].rstrip(">").split(",")  # noqa: E731  ranking only: a nested template's commas count too
+  shared = lambda n: next((i for i, (a, b) in enumerate(zip(args(wanted) + [None], args(n))) if a != b), len(args(n)))  # noqa: E731
+  names = {n for plain in demangled.values() if "$__internal" not in plain and (n := kernel_name(plain)).split("<", 1)[0] == wanted.split("<", 1)[0].strip()}
+  return sorted(names, key=lambda n: (-shared(n), n))[:limit]
 
 
 _CU_LAUNCH_ATTRIBUTE_PROGRAMMATIC_STREAM_SERIALIZATION, _CU_MEMORYTYPE_DEVICE = 6, 2  # cuda.h CUlaunchAttributeID, CUmemorytype
@@ -217,6 +227,13 @@ class _Driver:
   """The libcuda calls, one place. Every method raises RuntimeError with the CUresult on failure."""
 
   def __init__(self, libcuda:str = "libcuda.so.1"):
+    if os.environ.get("BOLTBEAM_CPU_ONLY") == "1": raise CudaUnavailable("gpu_run --cpu forbids CUDA")
+    pid=os.getppid()
+    from boltbeam.core.refused import box
+    registry=pathlib.Path(os.environ.get("GPU_RUN_CPU_DIR") or box("gpu_run_cpu_dir") or "/nonexistent")   # a gpu_run-style wrapper's --cpu job registry, where named
+    while pid>1 and registry.is_dir() and pathlib.Path("/proc/self/status").exists():
+      if (registry/str(pid)).is_file(): raise CudaUnavailable("registered gpu_run --cpu ancestor forbids CUDA")
+      pid=int((pathlib.Path("/proc")/str(pid)/"stat").read_text().rsplit(")",1)[1].split()[1])
     try:
       self.cu = ctypes.CDLL(libcuda)
     except OSError as exc:
@@ -307,31 +324,26 @@ class _Driver:
   def stream_destroy(self, stream:int) -> None:
     self.cu.cuStreamDestroy_v2(ctypes.c_void_p(stream))
 
+  def occupancy(self, fn, threads, shared):
+    n=ctypes.c_int()
+    self.call("cuOccupancyMaxActiveBlocksPerMultiprocessor",ctypes.byref(n),ctypes.c_void_p(fn),threads,ctypes.c_size_t(shared))
+    return n.value
+
   def launch_timed(self, fn:int, grid:tuple[int, int, int], block:tuple[int, int, int], shared:int, stream:int,
                    params:list[bytes]) -> float:
     """One launch between two events on the stream, waited for; µs. params are each kernel parameter's own bytes
     (a device pointer as 8 bytes, a scalar or struct as its bytes), in order."""
-    holders = [ctypes.create_string_buffer(p, len(p)) for p in params]
-    array = (ctypes.c_void_p * max(len(holders), 1))(*[ctypes.cast(h, ctypes.c_void_p) for h in holders])
-    begin, end, ms = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_float()
-    self.call("cuEventCreate", ctypes.byref(begin), 0)
-    self.call("cuEventCreate", ctypes.byref(end), 0)
-    try:
-      self.call("cuEventRecord", begin, ctypes.c_void_p(stream))
-      self.call("cuLaunchKernel", ctypes.c_void_p(fn), *grid, *block, shared, ctypes.c_void_p(stream), array, None)
-      self.call("cuEventRecord", end, ctypes.c_void_p(stream))
-      self.call("cuEventSynchronize", end)
-      self.call("cuEventElapsedTime", ctypes.byref(ms), begin, end)
-    finally:
-      self.cu.cuEventDestroy_v2(begin)
-      self.cu.cuEventDestroy_v2(end)
-    return ms.value * 1000.0
+    return self._timed(stream, lambda: self.launch(fn, grid, block, shared, stream, params))
 
-  def launch(self, fn:int, grid:tuple[int, int, int], block:tuple[int, int, int], shared:int, stream:int, params:list[bytes], pdl:bool = False) -> None:
+  def launch(self, fn:int, grid:tuple[int, int, int], block:tuple[int, int, int], shared:int, stream:int, params:list[bytes], pdl:bool = False, *, cooperative=False) -> None:
     """One launch, not waited for (a graph's capture records it). pdl: cuLaunchKernelEx with programmatic stream
     serialization, as ggml_cuda_kernel_launch and the kernels hook launch (cuda.h CUlaunchConfig, attribute 6)."""
     holders = [ctypes.create_string_buffer(p, len(p)) for p in params]
     array = (ctypes.c_void_p * max(len(holders), 1))(*[ctypes.cast(h, ctypes.c_void_p) for h in holders])
+    if cooperative:
+      if pdl: raise ValueError("PDL with cooperative launch unsupported")
+      self.call("cuLaunchCooperativeKernel",ctypes.c_void_p(fn),*grid,*block,shared,ctypes.c_void_p(stream),array)
+      return
     if not pdl:
       self.call("cuLaunchKernel", ctypes.c_void_p(fn), *grid, *block, shared, ctypes.c_void_p(stream), array, None)
       return
@@ -359,12 +371,16 @@ class _Driver:
 
   def graph_timed(self, exe:int, stream:int) -> float:
     """One replay of an instantiated graph between two events on the stream, waited for; µs."""
+    return self._timed(stream, lambda: self.call("cuGraphLaunch", ctypes.c_void_p(exe), ctypes.c_void_p(stream)))
+
+  def _timed(self, stream:int, launch) -> float:
+    """One event protocol for kernel launches and graph replays."""
     begin, end, ms = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_float()
     self.call("cuEventCreate", ctypes.byref(begin), 0)
     self.call("cuEventCreate", ctypes.byref(end), 0)
     try:
       self.call("cuEventRecord", begin, ctypes.c_void_p(stream))
-      self.call("cuGraphLaunch", ctypes.c_void_p(exe), ctypes.c_void_p(stream))
+      launch()
       self.call("cuEventRecord", end, ctypes.c_void_p(stream))
       self.call("cuEventSynchronize", end)
       self.call("cuEventElapsedTime", ctypes.byref(ms), begin, end)
@@ -446,7 +462,7 @@ class Cuda:
 
   def pipeline(self, lib:int, name:str, constants:dict[int, tuple[str, int]] | None = None) -> dict[str, Any]:
     """The kernel by name: an extern "C" name as is, or a template instantiation ("mul_mat_vec_q<(ggml_type)12, 1,
-    false, false>") by its demangled symbol (match_symbol). `symbol` records what was matched: the mangled name and
+    false, false>") by its demangled symbol (find_symbol). `symbol` records what was matched: the mangled name and
     the demangled one, so a row can say which instantiation it timed. CUDA has no function constants: an adapter
     instantiates in source."""
     if constants:
@@ -455,12 +471,7 @@ class Cuda:
     symbol = {"mangled": name, "demangled": name}
     if fn is None:
       symbols = demangle(elf_symbols(self._modules.get(lib, b"")))
-      mangled = match_symbol(name, symbols)
-      fn = self.driver.get_function(lib, mangled) if mangled else None
-      if fn is None:
-        near = kernel_candidates(name, symbols)
-        raise RuntimeError(f"CUDA module has no kernel {name!r}; " + (f"its kernels of that name: {near}" if near else
-                                                                      f"it has {sorted(symbols.values())[:8]}"))
+      fn = self.driver.get_function(lib, mangled := find_symbol(self.API, name, symbols))
       symbol = {"mangled": mangled, "demangled": kernel_name(symbols[mangled])}
     width = self.driver.attribute(ATTRIBUTES["warp_size"], self.dev)
     if not width: raise RuntimeError("CUDA device did not report its warp size")
@@ -474,9 +485,10 @@ class Cuda:
     ptr = self.driver.mem_alloc(max(n, 1))
     self._buffers.append(ptr)
     if data is not None:
-      self.driver.upload(ptr, data)
+      self.write(ptr, data)
     else:
-      self.driver.memset(ptr, 0, max(n, 1))
+      self.driver.call("cuMemsetD8Async", ctypes.c_uint64(ptr), ctypes.c_ubyte(0), ctypes.c_size_t(max(n, 1)), ctypes.c_void_p(self.stream))
+      self.driver.call("cuStreamSynchronize", ctypes.c_void_p(self.stream))
     return ptr
 
   def read(self, buf:int, length:int) -> bytes:
@@ -491,11 +503,50 @@ class Cuda:
       self.driver.set_dynamic_shared(pso, threadgroup_bytes)
     return self.driver.launch_timed(pso, tuple(groups), tuple(threads), threadgroup_bytes, self.stream, params)
 
+  def cooperative_limit(self, pso, threads, shared):
+    if self.driver.attribute(95,self.dev)!=1: raise ValueError("cooperative launch unavailable")
+    if shared: self.driver.set_dynamic_shared(pso,shared)
+    return self.driver.occupancy(pso,threads,shared),self.driver.func_attribute(pso,4)  # NUM_REGS
+
+  def cooperative_timed(self,pso,grid,threads,shared,params):
+    return self.driver._timed(self.stream,lambda:self.driver.launch(pso,(grid,1,1),(threads,1,1),shared,self.stream,params,cooperative=True))
+
   def run(self, pso:int, buffers:list[int], constants:list[bytes], groups:int, threads:int) -> float:
     return self.dispatch(pso, [*buffers, *constants], (groups, 1, 1), (threads, 1, 1))
 
   def write(self, buf:int, data:bytes) -> None:
-    self.driver.upload(buf, bytes(data))
+    """Complete upload DMA before the host bytes die or our nonblocking graph stream starts."""
+    raw = bytes(data)
+    self.driver.upload(buf, raw)
+    self.driver.call("cuCtxSynchronize")
+
+  @contextlib.contextmanager
+  def l2_policy(self, ptr:int, length:int):
+    """Sweep a window on this private stream and restore the previous context limit."""
+    d = self.driver
+    # CUDA driver constants CU_LIMIT_PERSISTING_L2_CACHE_SIZE, MAX_PERSISTING_L2_CACHE_SIZE and MAX_ACCESS_POLICY_WINDOW_SIZE.
+    limit, capacity, maximum = 6, d.attribute(108,self.dev), d.attribute(109,self.dev)
+    size = min(length,capacity or 0,maximum or 0)
+    info = {"max_persisting_bytes":capacity,"max_window_bytes":maximum,"valid_bytes":size}
+    if not size:
+      yield info,lambda n: None
+      return
+    old,actual = ctypes.c_size_t(),ctypes.c_size_t()
+    d.call("cuCtxGetLimit",ctypes.byref(old),limit)
+    def window(n):
+      # CUstreamAttrValue.accessPolicyWindow. Persisting hits, normal misses.
+      value=ctypes.create_string_buffer(struct.pack("@PNfii",ptr if n else 0,n,float(bool(n)),2 if n else 0,0),64)
+      d.call("cuStreamSetAttribute",ctypes.c_void_p(self.stream),1,ctypes.byref(value))
+    try:
+      d.call("cuCtxSetLimit",limit,ctypes.c_size_t(size))
+      d.call("cuCtxGetLimit",ctypes.byref(actual),limit)
+      info.update(reserved_bytes=actual.value,valid_bytes=min(size,actual.value))
+      yield info,window
+    finally:
+      try:
+        window(0)
+        d.call("cuCtxResetPersistingL2Cache")
+      finally: d.call("cuCtxSetLimit",limit,old)
 
   def graph(self, launches:list[tuple]) -> int:
     """Capture launches into one CUDA graph, instantiated; its handle. Each: ("kernel", fn, bound, grid, block, shared,
@@ -525,6 +576,11 @@ class Cuda:
   def replay(self, graph:int) -> float:
     """One replay of a graph between two events, waited for; µs."""
     return self.driver.graph_timed(self._graphs[graph][1], self.stream)
+
+  def replay_untimed(self, graph:int) -> None:
+    """Launch and synchronize a graph without creating or reading CUDA events."""
+    self.driver.call("cuGraphLaunch", ctypes.c_void_p(self._graphs[graph][1]), ctypes.c_void_p(self.stream))
+    self.driver.call("cuStreamSynchronize", ctypes.c_void_p(self.stream))
 
   def release_graph(self, graph:int) -> None:
     if self._graphs[graph] is not None:

@@ -26,19 +26,29 @@ boltbeam offload MODEL --target TARGET [--engine ENGINE]       # the offload pag
 boltbeam tune MODEL --engine llama.cpp|vllm [--build BIN] [--experts-in-ram all|N] [--prompt N] [--context N] [--replies REPLIES.jsonl] [--workload chat|one-shot] [--time-budget BUDGET.json] [--measure]
 boltbeam tune MODEL --measured RECORD [--context N|max] [--gpu-free-mib N]   # rank the ways to spend GPU memory from measured runs
 boltbeam session-ab --out DIR --server-argv CMD --session S.json --arm A=SPEC --arm B=SPEC [--repeats N] [--turns A-B] [--hook CMD] [--trace-windows P:A-B,...]   # paired session benchmark; one traced arm with --trace-windows (the audit's capture)
+boltbeam session-live --out DIR --tasks T.json --task ID|--split dev|heldout --server-argv CMD --arm A=SPEC [--arm B=SPEC] [--repeats N] [--seed ID]   # live coding-agent task recorded, then replayed per arm (docs/live-session.md); --seed: start at a depth; --depths: speed by depth; --summary: per task/class + ship gate
 boltbeam session-gate --reference ARM [--floor ARM]   # output-agreement check per arm, run as session-ab's --hook
+boltbeam session-compare NAME=RECORD[@ARM] NAME=RECORD[@ARM] ... [--out C.json]   # replies and draft schedules turn by turn against the first run, across arms, runs and machines; count-only totals (docs/session-ab.md)
+boltbeam lossy-gate run|ask|grade|judge|forced|divergence ...   # the lossy gate: N problems per arm (original, copy, noise pair) graded, merged across boxes, judged with the noise-pair margin; teacher-forced divergence rows (docs/lossy-gate.md)
 boltbeam load-probe --out DIR --server-argv CMD [--session S.json --turns N] [--timeout S]   # does it load: ready by /health, failure by exit status; free GPU memory; a probe row tune --measured reads
+boltbeam vram-map --out DIR --server-argv CMD --session S.json [--turns A-B] [--history recorded|own] | --probe DIR | --compare A B [--top N]   # GPU memory map at depth: free per turn + lowest, the engine's buffers itemized, the unexplained remainder by phase (docs/vram-map.md)
 boltbeam time-budget capture.sqlite --engine ENGINE [--driver LINE.json | --wall-ms MS] [--out budget.json]
 boltbeam context-audit RECORD.json --engine ENGINE [--out audit.json]
 boltbeam kernel-ledger CAP@DEPTH ... --model M.json --engine ENGINE --target T --k K [--session RECORD --window W ...] [--manifest M] [--routing R]
-boltbeam session-map CAP@WINDOW ... --session RECORD --model M.json --engine ENGINE --target T --k K [--untraced RECORD[@ARM]] [--reference REF.json] [--previous MAP.json | --first] [--floors F.json] [--draft-selection N]   # per kernel class: now, floor, reference, gap s, can the search express it; the audit: slopes, shape flags, stock proof, realization-ranked queue (docs/session-map.md)
+boltbeam session-map CAP@WINDOW ... --session RECORD --model M.json --engine ENGINE --target T --k K [--untraced RECORD[@ARM]] [--reference REF.json] [--previous MAP.json | --first] [--floors F.json] [--draft-selection N] [--server-log LOG] [--kernels] [--since PREV_MAP.json] [--generator-answers ANSWERS.json]   # per kernel key (symbol<template>|b<block>|g<grid>, origin, compute families; unseen kernels as their own rows; --kernels every row; --since new/gone/changed keys against a previous map, gated only on the same windows; --generator-answers: can_express is the kernel generator's answer, expressible or kind: what, BoltBeam's tables beside it, a disagree line where they differ, "not asked" without it) and per kernel class: now, floor, reference, critical path, gap s, can the search express it; step axes: verify widths, kernel-list coverage, passes, graph churn, slots; the audit: slopes, shape flags, stock proof, realization-ranked queue (docs/session-map.md)
+boltbeam step-identity NAME=LOG|RECORD[@ARM] ... [--turns] [--out I.json]   # decode tok/s = tok/step / ms/step per run (and turn), acceptance, drafted/step; each run against the first split exactly into its tok/step and ms/step parts
+boltbeam step-predict --base MAP.json --step-ms MS --tokens-per-step N --step-source SRC [--rebuild-ms MS --not-reused S] --change CHANGE.json [--out P.json]   # a candidate configuration's ms a step and tok/s, term by term (M/D/E/U); unknown when any term is (docs/session-map.md "Step axes")
 boltbeam routing MODEL --engine llama.cpp|strata|vllm [--tokens N | --from RECORD] [--compare OTHER.json]
 ```
 
 - `tune` gives this machine's values for an engine's settings (chunk sizes, memory shares, offload, the local patch
   knobs), each with where it came from, and the command to run. It reads facts only (the model file, the GPU, RAM, the
   build); `--measure` also runs the measured rows' prefill sweeps, starting the engine once per point, and `--knob`
-  limits that to one setting. For vLLM, a model whose weights and KV cannot fit is refused in words. The command's
+  limits that to one setting. llama.cpp `-lm dio` is set only when the mapped model files alone pass the host
+  memory a server started here may be charged (the least room of the limited cgroups above tune's own, and MemAvailable)
+  and the build's `--help` lists `dio` for `-lm` (its exactness is not shown); otherwise nothing is said
+  about the load mode. KV per token counts the slots that grow with the context (windowed layers out, a looped block once a visit);
+  the prefill work estimate does not count windows, loop visits or `--swa-full`. For vLLM, a model whose weights and KV cannot fit is refused in words. The command's
   context (`-c`) is `--context`, else the prompt plus the reply budget: with `--replies FILE` (a JSON line per
   measured reply, `tokens` and `finish`, where `length` means cut off) the length that holds 95% of the replies,
   refused when more than 5% were cut (measure again at a larger budget); with neither, 2,048 tokens, said to be
@@ -104,6 +114,8 @@ boltbeam host        # RAM, RAM reads, PCIe link and copies to the GPU; measures
 boltbeam tui         # the screen; builds boltbeam-tui into ~/.cache/boltbeam first when needed
 boltbeam update      # is a newer BoltBeam released, and how this install upgrades; --yes runs it (the screen asks at start;
                      # BOLTBEAM_NO_UPDATE_CHECK=1 turns that off)
+boltbeam builds list # the engine builds registered here, each one's origin (mods apply from a mods commit / external /
+                     # legacy) and whether its files are there; add PATH (external), use NAME, remove NAME, import FILE NAME
 boltbeam mods        # the arkey_ie_mods mods that fit the engine build here (llama.cpp); `mods apply` builds them into a
                      # clone of its checkout, recorded as not verified (engine-mods.md); --json for the record. Default:
                      # the benchmarked series (identical + quality-gated, marked with its evidence); --label/--mod narrow;

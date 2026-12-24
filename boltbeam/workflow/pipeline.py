@@ -431,21 +431,29 @@ class _Prefixed:
     self.out.flush()
 
 
+def _given(args, provider:str) -> str | None:
+  """--build, or --modded (its alias for a modded build's key)."""
+  return getattr(args, "build", None) or getattr(args, "modded", None)
+
+
 def check_modded(args) -> None:
-  """--modded, refused in plain words before the run starts: the build must be the provider's and on disk, and no env
-  var of the user's may pick another build (theirs win over a recorded build)."""
+  """The run's build, refused in plain words before the run starts (engine_builds.selected): --build / --modded and
+  every engine variable must name one build, the library path no other build. --modded: the build must be the
+  provider's and on disk."""
   from boltbeam.workflow import mods
-  if not (key := getattr(args, "modded", None)):
-    return
   provider = getattr(args, "provider", None) or providers.DEFAULT
-  if getattr(args, "update_engines", False):
-    raise ValueError("--modded runs a modded build as it is; --upgrade-engines installs another build: give one or the other")
-  build = next((b for b in mods.built(provider) if b.get("key") == key), None)
-  if build is None:
-    raise ValueError(f"{provider} has no modded build {key} on this machine (builds.json modded, its folder on disk): "
-                     "build it with `boltbeam mods apply` (or Apply mods on Engine)")
-  if overridden := engine_builds.env_for(build)[1]:
-    raise ValueError(f"{', '.join(overridden)} set: the run would use that build, not the modded build {key}; unset it")
+  if (key := getattr(args, "modded", None)):
+    if getattr(args, "update_engines", False):
+      raise ValueError("--modded runs a modded build as it is; --upgrade-engines installs another build: give one or the other")
+    if next((b for b in mods.built(provider) if b.get("key") == key), None) is None:
+      raise ValueError(f"{provider} has no modded build {key} on this machine (builds.json modded, its folder on disk): "
+                       "build it with `boltbeam mods apply` (or Apply mods on Engine)")
+  if getattr(args, "build", None) and key and args.build != key:
+    raise ValueError(f"--build {args.build} and --modded {key} name two builds: give one")
+  if engine_builds.select_row(provider) is not None:
+    given = _given(args, provider)
+    rec = next((b for b in mods.built(provider) if b.get("key") == given), None) if given else None
+    engine_builds.selected(provider, rec or given)  # NotSelected is a ValueError: said before the first stage
 
 
 def pipeline_modded(args, provider:str, key:str, out=sys.stdout) -> int:
@@ -461,9 +469,34 @@ def pipeline_modded(args, provider:str, key:str, out=sys.stdout) -> int:
                         "mods": [m["id"] for m in build.get("mods") or []], "switches": sorted(env)}
   given = {str(e).partition("=")[0] for e in getattr(args, "engine_env", None) or []}
   args.engine_env = [*(getattr(args, "engine_env", None) or []), *(f"{k}={v}" for k, v in env.items() if k not in given)]
+  sel = engine_builds.selected(provider, build) if engine_builds.select_row(provider) is not None else None
+  if sel:
+    say(engine_builds.line(sel))
   say(f"engines {provider}: the modded build {key} ({build.get('folder')}), switches {', '.join(f'{k}={v}' for k, v in env.items()) or 'none'}")
-  with engine_builds.using(build):
-    return pipeline(args, out)
+  for k, v in mods.opt_in(build).items():  # off by default, its output can differ from stock: a line sized with it says so
+    if k not in given:
+      say(f"  {k} off (opt-in); pass --engine-env {k}={v} if this line was sized with it")
+  if sel is None:  # an engine with no select row runs as before
+    with engine_builds.using(build):
+      return pipeline(args, out)
+  return _pinned_run(args, sel, out)
+
+
+def _pinned_run(args, sel:dict, out, run_args=None) -> int:
+  """The pipeline with this build pinned (engine_builds.pinned: its programs, source and library folder for every
+  stage and engine), then RUN/build.json: what the loader resolves for its programs, hashed."""
+  run_args = run_args or args
+  ident = None
+  with engine_builds.pinned(sel):
+    try:
+      ident = engine_builds.identity(sel)
+    except OSError as exc:  # the record is said missing, never guessed
+      ident = {"schema": "boltbeam.build_identity.v1", "engine": sel["engine"], "build": None, "why": f"not read: {exc}"}
+    try:
+      return pipeline(run_args, out)
+    finally:
+      if getattr(run_args, "run", None) and pathlib.Path(run_args.run).is_dir():
+        write_json(pathlib.Path(run_args.run) / engine_builds.IDENTITY_FILE, ident)
 
 
 def pipeline_current(args, out=sys.stdout) -> int:
@@ -474,12 +507,20 @@ def pipeline_current(args, out=sys.stdout) -> int:
   current as it was."""
   say = _say_to(out)
   provider = getattr(args, "provider", None) or providers.DEFAULT
-  if key := getattr(args, "modded", None):
-    return pipeline_modded(args, provider, key, out)
+  given = _given(args, provider)
+  if getattr(args, "modded", None) or (given and any(b.get("key") == given for b in _modded(provider))):
+    return pipeline_modded(args, provider, given, out)
   if provider not in engine_builds.rows():
     return pipeline(args, out)
   if getattr(args, "update_engines", False):
     engine_update.update([provider], backend=get_target(args.target).backend, say=say)
+  if engine_builds.select_row(provider) is not None:  # one selected build; a pending build compares only on current
+    sel = engine_builds.selected(provider, given)
+    say(engine_builds.line(sel))
+    if sel["how"] != "current":
+      if pend := engine_builds.entry(engine_builds.load(), provider).get("pending"):
+        say(f"engines {provider}: {pend.get('version')} waits for its comparison (an --analyze run on the current build); this run uses {sel['name']}")
+      return _pinned_run(args, sel, out)
   got = engine_builds.usable(state := engine_builds.load(), provider, lambda w: say(f"engines {w}"))  # never a build not on disk
   if got["changed"]:
     engine_builds.save(state)
@@ -487,20 +528,16 @@ def pipeline_current(args, out=sys.stdout) -> int:
   if not (new and cur and getattr(args, "analyze", False)):
     if new:
       say(f"engines {provider}: {new['version']} waits for its comparison (an --analyze run); this run uses {(cur or {}).get('version')}")
-    with engine_builds.using(cur):
-      return pipeline(args, out)
-  if overridden := engine_builds.env_for(new)[1]:  # the user's own build wins: no comparison of builds not used
+    return _run_on(args, provider, cur, out)
+  if engine_builds.select_row(provider) is None and (overridden := [k for k in (new.get("paths") or {}) if os.environ.get(k)]):
     say(f"engines {provider}: {', '.join(overridden)} set, so {new['version']} is not compared on this run")
-    with engine_builds.using(cur):
-      return pipeline(args, out)
+    return _run_on(args, provider, cur, out)
   before = argparse.Namespace(**vars(args))
   before.run = str(pathlib.Path(args.run).with_name(f"{pathlib.Path(args.run).name}-was-{cur.get('version') or 'previous'}"))
   say(f"engines {provider}: {new['version']} is new here; the previous build {cur.get('version')} runs once first, into {before.run}")
-  with engine_builds.using(cur):
-    failed = pipeline(before, _Prefixed(out, "previous build: "))
-  with engine_builds.using(new):
-    if (code := pipeline(args, out)) != 0:
-      return code
+  failed = _run_on(before, provider, cur, _Prefixed(out, "previous build: "))
+  if (code := _run_on(args, provider, new, out)) != 0:
+    return code
   record = {"before": cur.get("version"), "after": new["version"], "before_run": pathlib.Path(before.run).name}
   try:
     if failed:
@@ -519,6 +556,19 @@ def pipeline_current(args, out=sys.stdout) -> int:
   output_run(args.run)  # the report and summary name the comparison
   say(f"engines {provider}: {new['version']} is current; " + (engine_builds.comparison(pathlib.Path(args.run)) or {}).get("words", ""))
   return 0
+
+
+def _modded(provider:str) -> list[dict]:
+  from boltbeam.workflow import mods
+  return mods.built(provider)
+
+
+def _run_on(args, provider:str, build:dict | None, out) -> int:
+  """The pipeline on one recorded build: pinned when the engine has a select row (llama.cpp), else its vars set."""
+  if engine_builds.select_row(provider) is not None and build:
+    return _pinned_run(args, engine_builds.selected(provider, build), out)
+  with engine_builds.using(build):
+    return pipeline(args, out)
 
 
 def pipeline_repeated(args, out=sys.stdout) -> int:

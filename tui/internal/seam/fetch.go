@@ -21,9 +21,7 @@ func (c Client) fetchArgs(dest string, port int) []string {
 
 // RemoteRuns lists the runs the remote holds (one ssh call; nothing is copied). ssh's refusal comes back in words.
 func (c Client) RemoteRuns(dest string, port int) (*RemoteRuns, error) {
-	var r RemoteRuns
-	_, _, err := c.decode(&r, nil, "boltbeam.cli", c.fetchArgs(dest, port)...)
-	return &r, err
+	return readValue[RemoteRuns](c, "boltbeam.cli", c.fetchArgs(dest, port)...)
 }
 
 // FetchArgv fetches the runs named, or every run the remote holds when ids is empty; traces also copies raw traces.

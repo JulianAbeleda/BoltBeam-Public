@@ -32,11 +32,19 @@ def machine(tmp_path, monkeypatch):
   monkeypatch.setenv("BOLTBEAM_ENGINES_FILE", str(tmp_path / "engines.json"))
   for var in ("BOLTBEAM_LLAMA_BENCH", "BOLTBEAM_LLAMA_BATCHED_BENCH", "BOLTBEAM_GGML_CUDA_SRC", "BOLTBEAM_VLLM_PYTHON"):
     monkeypatch.delenv(var, raising=False)
+  monkeypatch.setitem(B, "root", str(tmp_path / "b"))
   return tmp_path
 
 
-def build(version, folder="/b"):
-  return {"version": version, "folder": f"{folder}/{version}", "paths": {"BOLTBEAM_VLLM_PYTHON": f"{folder}/{version}/venv/bin/python"}}
+B = {"root": "/b"}  # where build() makes its builds: a folder of this test's (a recorded path that is gone is dangling)
+
+
+def build(version, folder=None):
+  folder = folder or B["root"]
+  py = pathlib.Path(f"{folder}/{version}/venv/bin/python")
+  py.parent.mkdir(parents=True, exist_ok=True)
+  py.touch()
+  return {"version": version, "folder": f"{folder}/{version}", "paths": {"BOLTBEAM_VLLM_PYTHON": str(py)}}
 
 
 def pypi(*versions, yanked=()):
@@ -134,7 +142,7 @@ def test_currency_says_latest_at_run_time_or_what_was_newer_or_not_checked():
   state["engines"]["vllm"]["checked"] = {"latest": None, "checked_at": eb.now(), "error": "TimeoutError: x"}
   assert "the last check failed: TimeoutError" in eb.currency("vllm", "0.33.0", state)["words"]
   assert "never checked" in eb.currency("vllm", "0.33.0", {"engines": {}})["words"]
-  assert eb.currency("tinygrad", "abc", state) is None  # no upstream release source: no claim
+  assert eb.currency("arkey", "abc", state) is None  # no upstream release source: no claim
 
 
 def test_a_llama_run_is_named_by_the_release_its_commit_belongs_to(tmp_path, monkeypatch):
@@ -233,8 +241,29 @@ def test_tensorrt_llm_that_does_not_fit_or_cannot_be_read_is_not_installed(kw, r
 
 
 def test_venv_engines_refuse_another_vendor_before_downloading():
-  with pytest.raises(engine_update.NotCompatible, match="for CUDA GPUs; this one is Metal"):
+  with pytest.raises(engine_update.NotCompatible, match="for CUDA or AMD GPUs; this one is Metal"):
     engine_update.fits("vllm", "0.33.0", vendors.for_backend("Metal"))
+  with pytest.raises(engine_update.NotCompatible, match="for CUDA GPUs; this one is AMD"):
+    engine_update.fits("tensorrt-llm", "1.2.1", vendors.for_backend("AMD"))
+
+
+def test_vllm_on_amd_installs_from_its_rocm_wheels_and_llama_cpp_builds_with_hip(tmp_path, monkeypatch):
+  """The vendor rows carry each backend's recipe: vLLM's ROCm index on AMD (none on CUDA), llama.cpp's HIP flags."""
+  ran = []
+  monkeypatch.setattr(engine_update, "sh", lambda argv, log, env=None: ran.append(argv) or "2.13.0")
+  monkeypatch.setattr(engine_update.subprocess, "run", lambda *a, **k: type("P", (), {"stdout": "  Name:   gfx1201\n"})())
+  from boltbeam.collectors import toolchain
+  monkeypatch.setattr(toolchain, "driver_version", lambda v: None)
+  spec = engine_update.eb.row("vllm")["install"]
+  engine_update._venv(spec, "0.33.0", tmp_path, vendors.for_backend("AMD"), tmp_path / "log", {})
+  assert ran[-2][-3:] == ["vllm==0.33.0", "--extra-index-url", "https://wheels.vllm.ai/rocm/0.33.0/rocm72"]
+  ran.clear()
+  engine_update._venv(spec, "0.33.0", tmp_path, vendors.for_backend("CUDA"), tmp_path / "log", {})
+  assert ran[-2][-1] == "vllm==0.33.0"
+  ran.clear()
+  (tmp_path / "src" / ".git").mkdir(parents=True)
+  engine_update._llama(engine_update.eb.row("llama.cpp")["install"], "1.0.0", tmp_path, vendors.for_backend("AMD"), tmp_path / "log", {})
+  assert "-DGGML_HIP=ON" in ran[0] and "-DAMDGPU_TARGETS=gfx1201" in ran[0]
 
 
 @pytest.mark.parametrize("printed,version,commit", [
@@ -252,9 +281,25 @@ def test_llama_build_clones_the_release_tag_with_its_history(tmp_path, monkeypat
   calls = []
   monkeypatch.setattr(engine_update, "sh", lambda argv, log, **kw: calls.append(argv) or "")
   monkeypatch.setattr(engine_update, "_arch", lambda vendor: "120")
+  monkeypatch.setattr(engine_update.compilers, "read", lambda toolkit, which=None: {"nvcc": {"path": "/c/bin/nvcc", "version": "13.2.86"},
+                                                                                    "cicc": {"path": "/c/nvvm/bin/cicc", "version": "13.2.86"}})
   engine_update._llama(eb.row("llama.cpp")["install"], "0.9.0", tmp_path, CUDA, tmp_path / "log", {})
+  assert calls[1][-1] == "-DCMAKE_CUDA_COMPILER=/c/bin/nvcc"  # the build uses the very compiler judged
   assert calls[0][:5] == ["git", "clone", "--filter=tree:0", "--branch", "v0.9.0"] and "--depth" not in calls[0]
-  assert "-DCMAKE_CUDA_ARCHITECTURES=120" in calls[1] and calls[2][-2:] == ["llama-bench", "llama-batched-bench"]
+  assert "-DCMAKE_CUDA_ARCHITECTURES=120" in calls[1] and calls[2][calls[2].index("--target") + 1:] == eb.row("llama.cpp")["install"]["targets"]
+  # every program a run starts from the build: the captures, tune and the decode measurements, the output check
+  assert {"llama-bench", "llama-batched-bench", "llama-server", "llama-perplexity"} <= set(calls[2])
+
+
+def test_a_llama_install_records_the_server_it_built(tmp_path, monkeypatch):
+  def built(spec, version, folder, vendor, log, fill):
+    for t in spec["targets"]:
+      (folder / "build" / "bin").mkdir(parents=True, exist_ok=True)
+      (folder / "build" / "bin" / t).write_text("")
+  monkeypatch.setitem(engine_update.INSTALL, "llama", built)
+  monkeypatch.setattr(engine_update, "probe", lambda engine, path, run=None: {"version": "1.0.0", "commit": "b1b770d9"})
+  got = engine_update.install("llama.cpp", "1.0.0", tmp_path / "1.0.0", CUDA)
+  assert got["paths"]["BOLTBEAM_LLAMA_SERVER"] == str(tmp_path / "1.0.0" / "build" / "bin" / "llama-server")
 
 
 def test_engines_update_command_reports_json(monkeypatch, capsys):
@@ -309,7 +354,7 @@ def test_a_pending_build_runs_the_previous_once_compares_becomes_current_and_pru
   monkeypatch.setattr(replay, "diff", lambda a, b, bands=None: {"parts": []})
   monkeypatch.setattr(replay, "diff_lines", lambda d: ["Engine upgrade audit: ..."])
   assert pp.pipeline_current(args(tmp_path), out) == 0
-  assert seen == [("r-was-0.31.0", "/b/0.31.0/venv/bin/python"), ("r", "/b/0.33.0/venv/bin/python")]
+  assert seen == [("r-was-0.31.0", f"{B['root']}/0.31.0/venv/bin/python"), ("r", f"{B['root']}/0.33.0/venv/bin/python")]
   assert "previous build: stage load: start" in out.getvalue()  # the screen reads only the new build's stage lines
   record = json.loads((tmp_path / "runs" / "r" / eb.UPGRADE_FILE).read_text())
   assert record["lines"] == ["Engine upgrade audit: ..."] and record["before_run"] == "r-was-0.31.0"
@@ -319,7 +364,7 @@ def test_a_pending_build_runs_the_previous_once_compares_becomes_current_and_pru
   assert not pathlib.Path(old["folder"]).exists() and e["deleted"][0]["version"] == "0.29.0"
   seen.clear()
   assert pp.pipeline_current(args(tmp_path, run=str(tmp_path / "runs" / "s")), out) == 0
-  assert seen == [("s", "/b/0.33.0/venv/bin/python")]  # once: the next run uses the new current build alone
+  assert seen == [("s", f"{B['root']}/0.33.0/venv/bin/python")]  # once: the next run uses the new current build alone
 
 
 def test_a_refused_comparison_deletes_nothing(tmp_path, monkeypatch):
@@ -350,7 +395,7 @@ def test_a_run_without_analyze_or_with_the_users_build_makes_no_comparison(tmp_p
   assert pp.pipeline_current(args(tmp_path, analyze=False), io.StringIO()) == 0
   monkeypatch.setenv("BOLTBEAM_VLLM_PYTHON", "/mine/python")
   assert pp.pipeline_current(args(tmp_path), io.StringIO()) == 0
-  assert seen == [("r", "/b/0.31.0/venv/bin/python"), ("r", "/mine/python")]
+  assert seen == [("r", f"{B['root']}/0.31.0/venv/bin/python"), ("r", "/mine/python")]
   assert eb.load()["engines"]["vllm"]["pending"]["version"] == "0.33.0"
 
 
@@ -374,7 +419,7 @@ def test_standing_is_behind_waiting_up_to_date_or_unknown_from_the_saved_check()
   assert failed["state"] == "unknown" and "the last check failed: TimeoutError" in failed["words"]
   assert at({**ok, "checked_at": "2026-01-01T00:00:00Z"}, current=build("0.33.0"))["state"] == "unknown"  # a stale "equal"
   assert eb.standing("vllm", {"engines": {"vllm": {"checked": ok}}}, found=build("0.31.0"))["current"] == "0.31.0"
-  assert eb.standing("tinygrad", {"engines": {}}) is None  # no upstream release source: no claim
+  assert eb.standing("arkey", {"engines": {}}) is None  # no upstream release source: no claim
 
 
 def test_engines_latest_looks_once_per_window_installs_nothing_and_records_no_build(monkeypatch, capsys):
@@ -401,3 +446,77 @@ def test_the_feature_is_upgrade_engines_and_the_old_flag_still_parses(monkeypatc
   for flag in ("--upgrade-engines", "--update-engines", None):
     assert screen.main(["pipeline", "m", "--run", str(tmp_path / "r"), "--target", "nvidia_sm120", *([flag] if flag else [])]) == 0
   assert seen == [True, True, False]
+
+
+# --- a recorded build not on disk: gone (its folder's parent is here) or unreachable (a drive not mounted) --------------
+
+def test_a_deleted_build_is_moved_to_missing_and_restored_when_it_is_back():
+  import shutil
+  state, said = {"schema": eb.SCHEMA, "engines": {}}, []
+  eb.installed(state, "vllm", build("0.31.0"))
+  eb.installed(state, "vllm", build("0.33.0"))
+  eb.entry(state, "vllm")["older"] = [{**build("0.29.0"), "folder": "/gone/0.29.0"}]  # older is left alone: deletable refuses it
+  shutil.move(f"{B['root']}/0.33.0", f"{B['root']}/aside")  # deleted (the root is here)
+  got = eb.usable(state, "vllm", said.append)
+  e = eb.entry(state, "vllm")
+  assert got["pending"] is None and got["current"]["version"] == "0.31.0" and got["changed"]
+  assert e["pending"] is None and e["missing"][0]["was"] == "pending" and e["older"][0]["folder"] == "/gone/0.29.0"
+  assert said == [f"vllm 0.33.0 (pending): {B['root']}/0.33.0 is gone, its folder is here without it: moved to missing in builds.json, not used"]
+  shutil.move(f"{B['root']}/aside", f"{B['root']}/0.33.0")  # put back
+  said.clear()
+  got = eb.usable(state, "vllm", said.append)
+  assert got["pending"]["version"] == "0.33.0" and e["missing"] == [] and said == [f"vllm 0.33.0 is back ({B['root']}/0.33.0): pending again"]
+
+
+def test_an_unreachable_build_keeps_its_record_and_is_not_handed_to_a_run(tmp_path, monkeypatch):
+  pending_machine(tmp_path)
+  state = eb.load()
+  e = eb.entry(state, "vllm")
+  e["current"] = {**e["current"], "folder": "/unmounted/drive/vllm/0.31.0", "paths": {"BOLTBEAM_VLLM_PYTHON": "/unmounted/drive/vllm/0.31.0/venv/bin/python"}}
+  eb.save(state)
+  before = eb.state_file().read_text()
+  seen, out = [], io.StringIO()
+  monkeypatch.setattr(pp, "pipeline", fake_pipeline(seen))
+  assert pp.pipeline_current(args(tmp_path), out) == 0
+  assert seen == [("r", None)]  # neither build is compared without current, and the unreachable path is never set
+  assert "engines vllm 0.31.0 (current): /unmounted/drive/vllm/0.31.0 cannot be reached (/unmounted/drive/vllm is not there: a drive not mounted?): kept, not used" in out.getvalue()
+  assert eb.state_file().read_text() == before  # nothing recorded: the drive may come back
+
+
+def test_a_deleted_current_build_is_reported_not_handed_to_a_run(tmp_path, monkeypatch):
+  import shutil
+  pending_machine(tmp_path)
+  pathlib.Path(f"{B['root']}/0.33.0/venv/bin/python").unlink()  # the pending build's program is gone, its folder is not
+  shutil.rmtree(f"{B['root']}/0.31.0")
+  seen, out = [], io.StringIO()
+  monkeypatch.setattr(pp, "pipeline", fake_pipeline(seen))
+  assert pp.pipeline_current(args(tmp_path), out) == 0
+  assert seen == [("r", None)] and "(pending)" in out.getvalue() and "(current)" in out.getvalue()
+  e = eb.load()["engines"]["vllm"]
+  assert e["current"] is None and e["pending"] is None and [m["was"] for m in e["missing"]] == ["current", "pending"]
+
+
+def test_a_run_of_a_missing_build_is_still_named_by_its_release(tmp_path, monkeypatch):
+  from boltbeam.collectors import providers
+  monkeypatch.setattr(providers, "run_build", lambda run: "b1b770d9")
+  state = {"engines": {"llama.cpp": {"missing": [{"version": "1.0.0", "commit": "b1b770d9", "was": "pending"}]}}}
+  assert eb.run_version("llama.cpp", tmp_path, state) == "1.0.0"
+
+
+def test_the_engines_look_says_a_build_not_on_disk_and_leaves_the_record(monkeypatch):
+  from boltbeam.collectors import providers
+  state = {"schema": eb.SCHEMA, "engines": {}}
+  eb.installed(state, "vllm", {**build("0.31.0"), "folder": None, "paths": {"BOLTBEAM_VLLM_PYTHON": "/gone/python"}})  # the user's, moved
+  eb.entry(state, "vllm")["checked"] = {"latest": "0.31.0", "checked_at": eb.now(), "error": None}  # a fresh look: none asked
+  eb.save(state)
+  before, said = eb.state_file().read_text(), []
+  monkeypatch.setattr(providers, "upstream", lambda url, **kw: pytest.fail("a fresh look asks nothing"))
+  engine_update.latest(["vllm"], seed=lambda e: None, say=said.append)
+  assert said == ["engines vllm 0.31.0 (current): /gone/python cannot be reached (/gone is not there: a drive not mounted?): kept, not used"]
+  assert eb.state_file().read_text() == before  # read-only: nothing written
+
+
+def test_an_engine_whose_install_names_other_backends_is_not_listed_for_this_gpu():
+  """TensorRT-LLM installs for CUDA only: an AMD or Metal machine's engine list leaves it out; an unknown backend lists all."""
+  assert "tensorrt-llm" not in eb.rows_for("AMD") and {"llama.cpp", "vllm"} <= set(eb.rows_for("AMD"))
+  assert "tensorrt-llm" in eb.rows_for("CUDA") and eb.rows_for(None) == list(eb.rows())

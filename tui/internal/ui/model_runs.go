@@ -31,10 +31,7 @@ func (m Model) startStep5(timeOnly bool) tea.Cmd {
 		if timeOnly {
 			argv = m.client.RoleTimeArgv(dir, provider)
 		}
-		if _, err := m.store.Start(compareID(run.ID), m.client.Repo, argv); err != nil {
-			return noteMsg("Start failed: " + err.Error())
-		}
-		return compareStartedMsg(run.ID)
+		return m.launchJob(compareID(run.ID), argv, startFailed, func(*jobs.Job) tea.Msg { return compareStartedMsg(run.ID) })
 	}
 }
 
@@ -99,10 +96,7 @@ func (m Model) startRun(provider string) tea.Cmd {
 		argv := m.client.PipelineArgv(seam.Pipeline{Model: path, RunDir: dir, Target: target, Workload: workload, Measure: "auto", Provider: provider,
 			Layout: layout, Analyze: true, Batch: batch, RoleTime: roleTime, ReplayTrace: trace, ServerArgv: server,
 			Settings: settings, Repeats: repeats, Modded: modded})
-		if _, err := m.store.Start(id, m.client.Repo, argv); err != nil {
-			return noteMsg("Start failed: " + err.Error())
-		}
-		return startedMsg(id)
+		return m.launchJob(id, argv, startFailed, startedRun)
 	}
 }
 
@@ -124,32 +118,20 @@ func (m Model) startMtp() tea.Cmd {
 		if abs, err := filepath.Abs(path); err == nil {
 			path = abs
 		}
-		if _, err := store.Start(id, m.client.Repo, m.f.mtpArgv(m.client, path, target, dir)); err != nil {
-			return noteMsg("Start failed: " + err.Error())
-		}
-		return mtpJobMsg{&jobs.Job{ID: id, Alive: true}, true}
+		return m.launchJob(id, m.f.mtpArgv(m.client, path, target, dir), startFailed,
+			func(*jobs.Job) tea.Msg { return mtpJobMsg{&jobs.Job{ID: id, Alive: true}, true} })
 	}
 }
 
 func (m Model) stopRun() tea.Cmd {
 	id, alive := m.runID(), m.f.alive()
 	if m.f.comparing() {
-		return func() tea.Msg {
-			if _, err := m.store.Stop(compareID(id)); err != nil {
-				return noteMsg("Stop failed: " + err.Error())
-			}
-			return noteMsg("Sent SIGTERM to the kernel comparison. Roles that finished keep their result.")
-		}
+		return m.stopJob(compareID(id), stopFailed, noteMsg("Sent SIGTERM to the kernel comparison. Roles that finished keep their result."))
 	}
-	return func() tea.Msg {
-		if !alive {
-			return noteMsg("No run is going from here.")
-		}
-		if _, err := m.store.Stop(id); err != nil {
-			return noteMsg("Stop failed: " + err.Error())
-		}
-		return stoppedMsg{id, "Sent SIGTERM to " + id + ". The run folder keeps the stages that finished."}
+	if !alive {
+		return func() tea.Msg { return noteMsg("No run is going from here.") }
 	}
+	return m.stopJob(id, stopFailed, stoppedMsg{id, "Sent SIGTERM to " + id + ". The run folder keeps the stages that finished."})
 }
 
 // saveRun exports the run on screen into the saved-runs folder. Python copies; this only asks.

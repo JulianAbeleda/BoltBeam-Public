@@ -24,6 +24,7 @@ import sys
 from typing import Any
 
 from boltbeam.collectors.kernel_timer import bridge_for, samples
+from boltbeam.core.refused import owner_import   # owner tooling (exp only), refused by name where absent
 
 CUDA_SRC = r"""
 extern "C" __global__ void readsum(const int4* __restrict__ a, unsigned long long n4, float* out) {
@@ -214,6 +215,255 @@ def measure_ws_sweep(device:int, *, bridge, reps:int = 5) -> dict[str, Any]:
           "method": SWEEP_METHOD.format(api=bridge.API, launch=SWEEP_LAUNCH_BYTES >> 20, reps=reps)}
 
 
+def measure_dispatch(device:int, *, bridge, reps:int, runs:int) -> dict:
+  """Marginal device cost of one empty graph node. Fit a separate intercept for graph entry and event overhead."""
+  import math, statistics
+  if bridge.API!="CUDA" or min(reps,runs)<3:
+    raise ValueError("graph dispatch needs CUDA and at least three runs and repeats")
+  facts=bridge.facts()
+  if facts.get("compute_capability_major",0)<9: raise ValueError("graph dispatch PDL requires compute capability >= 9")
+  module=bridge.library(r"""
+extern "C" __global__ void serial() {}
+extern "C" __global__ void dependent() { asm volatile("griddepcontrol.wait; griddepcontrol.launch_dependents;"); }
+extern "C" __global__ void independent() { asm volatile("griddepcontrol.launch_dependents; griddepcontrol.wait;"); }
+""")
+  counts=(64,256,1024,2048)
+  result={}
+  for mode in ("serial","dependent","independent"):
+    launch=("kernel",bridge.pipeline(module,mode)["pso"],[],(1,1,1),(1,1,1),0,mode!="serial")
+    fits=[]
+    for turn in range(runs):
+      readings={}
+      for n in (counts if turn%2==0 else counts[::-1]):
+        graph=bridge.graph([launch]*n)
+        try: readings[n]=samples(lambda:bridge.replay(graph),warmups=3,count=reps)
+        finally: bridge.release_graph(graph)
+      if any(not math.isfinite(x) or x<=0 for xs in readings.values() for x in xs): raise ValueError("bad graph event duration")
+      medians=[statistics.median(readings[n]) for n in counts]
+      slope,offset=statistics.linear_regression(counts,medians)
+      if slope<=0: raise ValueError("nonpositive graph dispatch slope")
+      fits.append(dict(samples_us=readings,slope_us=slope,intercept_us=offset,
+                       residuals_us=[m-offset-slope*n for n,m in zip(counts,medians)]))
+    slopes=[fit["slope_us"] for fit in fits]
+    result[mode]=dict(value_us=statistics.median(slopes),uncertainty=spread(slopes),fits=fits)
+  return dict(schema="boltbeam.cuda_graph_dispatch.v1",device=device,facts=facts,counts=counts,modes=result,
+              method="One thread, one block. Median slope of per-run OLS fits on median CUDA event durations vs nodes. "
+                     "Serial, PDL wait then trigger, PDL trigger then wait. Uncertainty = relative run spread, not a CI. "
+                     "Device service estimate only, not additive exposed time or a bound on concurrent branches.")
+
+
+def measure_l2(device:int, *, bridge, reps:int, chains=()) -> dict:
+  """CUDA effective read rates and paired graph costs. No hit rate is inferred from time."""
+  import statistics
+  if bridge.API != "CUDA" or reps < 3: raise ValueError("L2 needs CUDA and at least three samples")
+  facts = bridge.facts()
+  cap = facts.get("l2_cache_bytes")
+  if not cap: raise ValueError("missing driver L2 capacity")
+  lib = bridge.library(L2_SRC)
+  read, hint = [bridge.pipeline(lib, name)["pso"] for name in ("readcg","hint")]
+  block = (256,1,1)
+  step = block[0]*16
+  grid = (parallel_units(facts)*4,1,1)
+  a,b,out = (bridge.buffer(length=n) for n in (cap*4,cap*4,grid[0]*4))
+  def launch(ptr,n,fn=read):
+    return ("kernel",fn,[ptr,struct.pack("<Q",n//16),out],grid,block,0,False)
+  def run(*seq, before=None):
+    graph = bridge.graph(list(seq))
+    try: return samples(lambda:bridge.replay(graph),warmups=2,count=reps,before=before)
+    finally: bridge.release_graph(graph)
+  def size(k): return max(1,cap*k//16//step)*step
+  def stats(us):
+    if min(us)<=0: raise RuntimeError("invalid event duration")
+    return {"median_us":statistics.median(us),"samples_us":us}
+  def read_us(ptr,length):
+    _,fn,args,groups,threads,shared,_=launch(ptr,length)
+    return bridge.dispatch(fn,args,groups,threads,shared)
+  def flush(): read_us(b,size(64))
+  if chains:
+    return dict(device=device,facts=facts,chains=chain_reuse(chains,cap,bridge,a,flush,launch,run))
+  sweep=[]
+  for n in sorted({size(k) for k in (2,4,8,12,14,15,16,17,18,20,24,32,64)}):
+    times=run(*([launch(a,n)]*8))
+    rates=[n*8/t/1000 for t in times]
+    sweep.append({"bytes":n,"reads":8,**stats(times),"peak_gbs":max(rates),"median_gbs":statistics.median(rates)})
+  n=size(8)
+  pressure=launch(b,size(64))
+  prime=launch(a,n)
+  reuse=[]
+  for intervening in (0,size(4),size(8),size(16),size(32)):
+    prefix=[prime]+([launch(b,intervening)] if intervening else [])
+    before,after=run(*prefix,before=flush),run(*prefix,prime,before=flush)
+    reuse.append({"intervening_bytes":intervening,"prefix":stats(before),"with_read":stats(after),
+                  "increment_us":statistics.median(after)-statistics.median(before)})
+  prefetch={name:stats(run(pressure,*seq)) for name,seq in
+            (("flush",[]),("read",[prime]),("hint",[launch(a,n,hint)]),("hint_read",[launch(a,n,hint),prime]))}
+  policy = {}
+  def prime_evict():
+    read_us(a,n)
+    read_us(b,size(32))
+  with bridge.l2_policy(a,n) as (limits,set_window):
+    policy.update(limits)
+    policy["samples"]=[]
+    for window in sorted({0,limits["valid_bytes"]//2,limits["valid_bytes"]}):
+      set_window(window)
+      prime_evict()
+      policy["samples"].append({"window_bytes":window,**stats(samples(lambda:read_us(a,n),warmups=0,count=reps,before=prime_evict))})
+  return {"schema":"boltbeam.cuda_l2.v1","device":device,"facts":facts,"grid":grid,"block":block,"sweep":sweep,
+          "reuse_bytes":n,"graph_reuse":reuse,"prefetch":prefetch,"policy":policy,
+          "method":"CUDA event time including graph overhead. Warm repeated 16-byte L1-bypass reads. Reuse is a difference of medians after a disjoint 4x capacity read before each timed graph. Prefetch includes a disjoint 4x capacity read."}
+
+
+L2_SRC = r"""
+extern "C" __global__ void readcg(const int4* a, unsigned long long n, unsigned* out) {
+  unsigned v=0;
+  for(unsigned long long i=blockIdx.x*blockDim.x+threadIdx.x;i<n;i+=blockDim.x*gridDim.x){
+    int4 x=__ldcg(a+i); v^=x.x^x.y^x.z^x.w;
+  }
+  if(v==0xdeadbeefu) out[blockIdx.x]=v;
+}
+extern "C" __global__ void hint(const int4* a, unsigned long long n, unsigned* out) {
+  for(unsigned long long i=(blockIdx.x*blockDim.x+threadIdx.x)*8ull;i<n;i+=blockDim.x*gridDim.x*8ull)
+    asm volatile("prefetch.global.L2 [%0];" :: "l"(a+i));
+}
+"""
+
+
+# --latency: a dependent-load chase (each load's address is the value the load before it returned), so one load is in
+# flight and the time a step is the load's latency. Lines of LATENCY_LINE bytes; the chain visits every line of a
+# LATENCY_PAGE-byte page in a full-period LCG order (a power-of-two count, multiplier 1 mod 4, odd increment: Hull-Dobell)
+# before it moves to the next page, so a step misses the caches without a TLB miss each step (a DRAM load as a streaming
+# kernel sees it). Loads are ld.global.cg (L2, never L1). Timed in the kernel by %globaltimer (ns).
+LATENCY_LINE, LATENCY_PAGE, LATENCY_STEPS = 128, 2 << 20, 1 << 16
+LCG_A, LCG_C = 1664525, 1013904223
+LATENCY_SRC = r"""
+extern "C" __global__ void chase_init(unsigned* next, unsigned long long lines, unsigned page_lines) {
+  for (unsigned long long i = blockIdx.x * (unsigned long long)blockDim.x + threadIdx.x; i < lines;
+       i += (unsigned long long)gridDim.x * blockDim.x) {
+    unsigned long long page = i / page_lines, pages = lines / page_lines;
+    unsigned j = (unsigned)(i % page_lines), f = (unsigned)((1664525ull * j + 1013904223ull) & (page_lines - 1));
+    next[i * 32] = f == 0 ? (unsigned)(((page + 1) % pages) * page_lines) : (unsigned)(page * page_lines + f);
+  }
+}
+// block 0 thread 0 chases; every other block streams `buf` with 16-byte L2 reads until the chase is done (flag[1]), so the
+// chase runs under the load they put on DRAM (a cooperative launch: every block resident). One block: idle.
+// the readers' buffer: distinct words (no zero pages, nothing a compressor could shrink)
+extern "C" __global__ void fill(int4* buf, unsigned long long n4) {
+  for (unsigned long long i = blockIdx.x * (unsigned long long)blockDim.x + threadIdx.x; i < n4; i += (unsigned long long)gridDim.x * blockDim.x) {
+    unsigned h = (unsigned)(i * 2654435761ull) ^ (unsigned)(i >> 13);
+    buf[i] = make_int4((int)h, (int)(h * 747796405u), (int)(h ^ 0x9e3779b9u), (int)(h + 2891336453u));
+  }
+}
+// the chase starts at line `start` (where the run before it ended, out[1]), so consecutive runs walk new lines
+extern "C" __global__ void chase(const unsigned* __restrict__ next, unsigned steps, unsigned start, unsigned long long* out,
+                                 const int4* __restrict__ buf, unsigned long long n4, unsigned* flag) {
+  volatile unsigned* vf = flag;
+  if (blockIdx.x == 0) {
+    if (threadIdx.x != 0) return;
+    while (atomicAdd(flag, 0u) < gridDim.x - 1) {}
+    unsigned j = start;
+    for (unsigned s = 0; s < 64; s++) j = __ldcg(next + (unsigned long long)j * 32);   // the page's TLB entry
+    unsigned long long t0, t1;
+    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t0) :: "memory");
+    for (unsigned s = 0; s < steps; s++) j = __ldcg(next + (unsigned long long)j * 32);
+    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t1) :: "memory");
+    out[0] = t1 - t0; out[1] = j;
+    __threadfence(); vf[1] = 1u;
+    return;
+  }
+  unsigned long long r0, r1;
+  asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(r0) :: "memory");
+  if (threadIdx.x == 0) atomicAdd(flag, 1u);
+  const unsigned long long step = (unsigned long long)(gridDim.x - 1) * blockDim.x;
+  unsigned long long i = (blockIdx.x - 1ull) * blockDim.x + threadIdx.x, n = 0;
+  int acc = 0;
+  while (vf[1] == 0u) {
+    for (int r = 0; r < 16; r++) { int4 v = __ldcg(buf + i); acc ^= v.x ^ v.y ^ v.z ^ v.w; i += step; if (i >= n4) i -= n4; }
+    n += 16;
+  }
+  asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(r1) :: "memory");
+  atomicAdd(out + 2, n * 16ull);
+  if (threadIdx.x == 0) { atomicMin(out + 4, r0); atomicMax(out + 5, r1); }   // the readers' own window
+  if (acc == 0x7fffffff) out[3] = (unsigned long long)acc;
+}
+"""
+LATENCY_METHOD = ("BoltBeam read_bandwidth --latency: one thread chases dependent ld.global.cg loads through {lines} lines of "
+                  "{line} B ({mib} MiB set), each {page_mib} MiB page's lines in a full-period LCG order before the next page "
+                  "(no TLB miss a step), each run starting where the one before it ended (DRAM: no line read twice), {steps} steps timed by %globaltimer inside the kernel; ns a step. idle: the chase alone; "
+                  "loaded: a cooperative launch whose other {readers} blocks x {threads} threads stream a separate {rmib} MiB "
+                  "buffer with 16-byte L2 reads until the chase ends (their rate recorded: bytes over the readers' own %globaltimer window). The DRAM set is the smallest power of "
+                  "two at least twice the driver's L2; the L2 set a quarter of the L2, rounded down to a power of two")
+
+
+def chase_successor(i:int, lines:int, page_lines:int = LATENCY_PAGE // LATENCY_LINE) -> int:
+  """The line chase_init points line i at (the kernel's formula, for tests and readers)."""
+  page, j = divmod(i, page_lines)
+  f = (LCG_A * j + LCG_C) & (page_lines - 1)
+  return ((page + 1) % (lines // page_lines)) * page_lines if f == 0 else page * page_lines + f
+
+
+def latency_sets(l2_bytes:int) -> dict[str, int]:
+  """The chase's set sizes from the driver's L2 capacity: a DRAM set (>= 2 x L2) and an L2-resident set (<= L2 / 4)."""
+  if not l2_bytes or l2_bytes < 4 * LATENCY_PAGE: raise ValueError(f"L2 capacity {l2_bytes!r}: a chase set cannot be sized")
+  dram = 1 << (2 * l2_bytes - 1).bit_length()
+  return {"l2": 1 << ((l2_bytes // 4).bit_length() - 1), "dram": dram}
+
+
+def measure_latency(device:int, *, bridge, reps:int = 5, steps:int = LATENCY_STEPS, reader_blocks_per_sm:int = 4,
+                    threads:int = 256) -> dict[str, Any]:
+  """Load-to-use latency of one load (ns) on an L2-resident set and on a DRAM set, idle and (DRAM) under a full-chip
+  streaming read. Points are boltbeam.ws_sweep_samples.v1 pointer_chase points (mem_hierarchy reads latency_ns); the
+  loaded point's traffic is read_under_load, so a hierarchy curve (traffic read) never mixes it in. dram_latency_ns is
+  the fact the targets registry records (its idle and loaded medians)."""
+  import statistics
+  if bridge.API != "CUDA" or reps < 3: raise ValueError("--latency needs CUDA and at least three samples")
+  facts = bridge.facts()
+  sets, units = latency_sets(facts.get("l2_cache_bytes")), parallel_units(facts)
+  lib = bridge.library(LATENCY_SRC)
+  init, fill, chase = (bridge.pipeline(lib, k)["pso"] for k in ("chase_init", "fill", "chase"))
+  rbytes = 1 << 30
+  nxt, buf, out, flag = (bridge.buffer(length=n) for n in (max(sets.values()), rbytes, 48, 8))
+  bridge.dispatch(fill, [buf, struct.pack("<Q", rbytes // 16)], (units * 4, 1, 1), (256, 1, 1))
+  at = [0]   # the line the next run starts from
+  blocks_per_sm, _ = bridge.cooperative_limit(chase, threads, 0)
+  readers = units * min(blocks_per_sm, reader_blocks_per_sm) - 1   # + the chase's block: the cooperative grid's limit
+  if readers < units: raise ValueError(f"{blocks_per_sm} co-resident chase blocks an SM: no full-chip load")
+  def run(set_bytes:int, grid:int) -> tuple[float, float]:
+    bridge.write(out, bytes(32) + struct.pack("<QQ", (1 << 64) - 1, 0)); bridge.write(flag, bytes(8))
+    args = [struct.pack("<Q", nxt), struct.pack("<I", steps), struct.pack("<I", at[0]), struct.pack("<Q", out), struct.pack("<Q", buf),
+            struct.pack("<Q", rbytes // 16), struct.pack("<Q", flag)]
+    us = bridge.cooperative_timed(chase, grid, threads, 0, args)
+    ns, at[0], moved, _, r0, r1 = struct.unpack("<6Q", bridge.read(out, 48))
+    if not ns or us <= 0: raise RuntimeError("chase: no time recorded")
+    # both clocks kept: %globaltimer (the chase's ns) against the launch's CUDA event time, which bounds it from above
+    return ns / steps, (moved / (r1 - r0) if grid > 1 else 0.0), ns / (us * 1e3)
+  points, summary = [], {}
+  for name, size in sorted(sets.items(), key=lambda kv: kv[1]):
+    lines = size // LATENCY_LINE
+    bridge.dispatch(init, [nxt, struct.pack("<Q", lines), struct.pack("<I", LATENCY_PAGE // LATENCY_LINE)], (units * 4, 1, 1), (256, 1, 1))
+    at[0] = 0
+    # discarded first: the clocks' ramp, and on the L2 set enough runs to walk the whole set once (it is then resident)
+    warm = 1 if name == "dram" else 1 + -(-lines // steps)
+    if name == "dram" and lines // steps < 2 * (reps + warm): raise ValueError(f"{lines} lines: {2 * (reps + warm)} runs of {steps} steps would revisit lines")
+    for load, grid in (("idle", 1), ("loaded", 1 + readers)) if name == "dram" else (("idle", 1),):
+      got = [run(size, grid) for _ in range(reps + warm)][warm:]
+      lat = [round(x, 2) for x, _, _ in got]
+      point = {"bytes": size, "kind": "pointer_chase", "mode": "pointer_chase", "set": name,
+               "traffic": "read" if load == "idle" else "read_under_load", "latency_ns": lat,
+               "timer_over_event": [round(c, 4) for _, _, c in got]}   # the chase's globaltimer span / the launch's event span (<= 1)
+      if load == "loaded": point["reader_gbs"] = [round(g, 1) for _, g, _ in got]
+      points.append(point)
+      summary[f"{name}_{load}"] = statistics.median(lat)
+  loaded = next(p for p in points if p["traffic"] == "read_under_load")
+  return {"schema": "boltbeam.ws_sweep_samples.v1", "device": device, "name": bridge.name, "facts": facts, "points": points,
+          "dram_latency_ns": {"idle": round(summary["dram_idle"], 1), "loaded": round(summary["dram_loaded"], 1),
+                              "loaded_reader_gbs": round(statistics.median(loaded["reader_gbs"]), 1),
+                              "idle_spread": spread(next(p for p in points if p["set"] == "dram" and p["traffic"] == "read")["latency_ns"]),
+                              "loaded_spread": spread(loaded["latency_ns"])},
+          "l2_latency_ns": round(summary["l2_idle"], 1),
+          "method": LATENCY_METHOD.format(lines=sets["dram"] // LATENCY_LINE, line=LATENCY_LINE, mib=sets["dram"] >> 20,
+                                          page_mib=LATENCY_PAGE >> 20, steps=steps, readers=readers, threads=threads, rmib=rbytes >> 20)}
+
+
 def main(argv:list[str] | None = None) -> int:
   p = argparse.ArgumentParser(prog="python -m boltbeam.collectors.read_bandwidth")
   p.add_argument("--backend", required=True, help="the target backend whose bridge reads (CUDA, AMD)")
@@ -221,14 +471,79 @@ def main(argv:list[str] | None = None) -> int:
   p.add_argument("--gib", type=int, default=1)
   p.add_argument("--reps", type=int, default=10)
   p.add_argument("--runs", type=int, default=1, help="whole probe runs; the uncertainty is their spread at the best shape")
+  group=p.add_mutually_exclusive_group()
+  group.add_argument("--l2", action="store_true", help="CUDA cache capacity, graph reuse, prefetch and persisting-window sweep")
+  p.add_argument("--cache-chain",action="append",help="With --l2: trace-diff handoff report with reuse_shapes (repeatable)")
+  group.add_argument("--barrier",action="append",metavar="THREADS:SHARED[:BLOCKS]",help="Cooperative grid and atomic sync, default grid at common probe residency")
+  group.add_argument("--graph-dispatch", action="store_true", help="Measure empty CUDA graph dispatch slopes, including PDL (requires --runs >= 3)")
+  group.add_argument("--latency", action="store_true", help="CUDA load latency (ns): a dependent-load chase on an L2 set and a DRAM set, idle and under a full-chip read (the dram_latency_ns fact)")
   a = p.parse_args(argv)
+  if a.cache_chain and (not a.l2 or a.runs!=1):p.error("cache chains need --l2 and one paired sweep")
   bridge = bridge_for(a.backend, device=a.device)
   try:
-    got = repeated([measure_read_gbs(a.device, bridge=bridge, gib=a.gib, reps=a.reps) for _ in range(a.runs)], "read_gbs", "gbs")
+    if a.barrier:
+      measure = owner_import("boltbeam.collectors.barriers", "measure")
+      got=measure(bridge,a.barrier,a.reps,a.runs)
+    elif a.graph_dispatch:
+      got = measure_dispatch(a.device,bridge=bridge,reps=a.reps,runs=a.runs)
+    elif a.latency:
+      got = measure_latency(a.device, bridge=bridge, reps=a.reps)
+    elif a.l2:
+      got = {"runs":[measure_l2(a.device, bridge=bridge, reps=a.reps,chains=a.cache_chain) for _ in range(a.runs)]}
+    else: got = repeated([measure_read_gbs(a.device, bridge=bridge, gib=a.gib, reps=a.reps) for _ in range(a.runs)], "read_gbs", "gbs")
   finally:
     bridge.close()
   sys.stdout.write(json.dumps(got, indent=1, sort_keys=True) + "\n")
   return 0
+
+
+def chain_reuse(paths,cap,bridge,a,flushed,launch,run):
+  """Matched cold control uses a different prime address, identical graph sizes."""
+  import statistics, math
+  from pathlib import Path
+  from boltbeam.core.canonical import sha256_file
+  scratch=bridge.buffer(length=cap*4)
+  other=bridge.buffer(length=cap*4)
+  pairs,results={},[]
+  def pair(matrix,stage,pressure):
+    key=(matrix,stage,pressure)
+    if key not in pairs:
+      if not 0<stage<=matrix<=cap*4 or sum(pressure)>cap*4:raise ValueError("cache span exceeds allocated buffers")
+      ops=[]
+      ptr=scratch
+      for size in pressure:
+        ops.append(launch(ptr,size))
+        ptr+=size
+      batches=[]
+      for dst,control in ((a,other),(other,a)):
+        batches.append([run(launch(src,stage),*ops,launch(dst,matrix),before=flushed) for src in (control,dst,dst,control)])
+      if not all(us and all(0<t<math.inf for t in us) for group in batches for us in group):raise ValueError("invalid graph duration")
+      def delta(i,j):return statistics.mean(statistics.median(batch[i])-statistics.median(batch[j]) for batch in batches)
+      pairs[key]=dict(cold_first_us=delta(0,1),hot_first_us=delta(3,2),samples_us=batches)
+    return pairs[key]
+  for path in paths:
+    digest=sha256_file(Path(path))
+    data=json.loads(Path(path).read_bytes())
+    if sha256_file(Path(path))!=digest:raise ValueError("changed handoff report")
+    for band,window in data["windows"].items():
+      chain=window["cache_chain"]
+      shapes=chain["reuse_shapes"]
+      if not math.isclose(sum(s["staged_bytes"] for s in shapes),chain["total"]["staged_bytes"]) or not shapes or sum(s["calls"] for s in shapes)!=chain["total"]["count"] or chain["steps"]<=0:raise ValueError("incomplete cache-chain shapes")
+      rows=[]
+      for s in shapes:
+        matrix,n=s["matrix_bytes"],s["calls"]
+        traffic=tuple(16*math.ceil(v/16) for v in s["traffic_bytes"])
+        if (type(n)!=int or n<=0 or not 0<=s["staged_bytes"]<=matrix*n or matrix%16 or not traffic or min(traffic)<=0
+            or len(traffic)+1!=len(chain["patterns"])):raise ValueError("invalid cache-chain geometry")
+        stage=16*int(s["staged_bytes"]/n/16)
+        if not stage:continue
+        for label,pressure in (("immediate",()),("late",traffic[1:]),("early",traffic)):
+          rows.append(dict(label=label,calls=n,matrix_bytes=int(matrix),stage_bytes=stage,pressure=pressure,**pair(int(matrix),stage,pressure)))
+      totals={label:{order.removesuffix("_us"):sum(r[order]*r["calls"] for r in rows if r["label"]==label)/chain["steps"]/1000
+                     for order in ("cold_first_us","hot_first_us")} for label in ("immediate","late","early")}
+      results.append(dict(report=str(path),sha256=digest,band=band,steps=chain["steps"],rows=rows,weighted_ms=totals,
+                          scope="Synthetic cg reads. Mean staged prefix per shape, cold minus warm averaged over swapped destination buffers. Early includes source traffic, late excludes it. No issue cost or session gain."))
+  return results
 
 
 if __name__ == "__main__":

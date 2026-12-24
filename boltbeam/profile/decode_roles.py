@@ -118,7 +118,7 @@ def decode_roofline_inventory_from_gguf(path:str | pathlib.Path, model_id:str | 
   """
   p = pathlib.Path(path).expanduser()
   from boltbeam.profile.roles import is_expert_role
-  from boltbeam.profile.weight_ledger import experts_read
+  from boltbeam.profile.weight_ledger import experts_read,indexed_embedding
   kv, infos = read_gguf_metadata(p)
   arch = kv.get("general.architecture")
   rows: list[dict[str, Any]] = []
@@ -128,7 +128,11 @@ def decode_roofline_inventory_from_gguf(path:str | pathlib.Path, model_id:str | 
       continue
     role = _role_from_tensor_name(name, dims)
     extra: dict[str, Any] = {}
-    if len(dims) == 3 and is_expert_role(role):  # GGUF ne = [in, out, n_expert]: k of n experts read per token
+    if gather:=indexed_embedding(kv,arch,name,dims,typ):
+      extra=gather
+      packed_bytes=gather["logical_bytes_per_token"]
+      flops,execution,shape,role=0,"indexed_gather",list(reversed(dims)),"row_gather"
+    elif len(dims) == 3 and is_expert_role(role):  # GGUF ne = [in, out, n_expert]: k of n experts read per token
       cols, out_rows, n_expert = dims
       k = experts_read(kv, arch, n_expert)
       shape = [out_rows, cols]
@@ -170,7 +174,7 @@ def decode_roofline_inventory_from_gguf(path:str | pathlib.Path, model_id:str | 
     "dense_matrix_flops_per_token": total_flops,
     "arithmetic_intensity_flop_per_byte": total_flops / total_bytes if total_bytes else None,
     "role_contributions": dict(sorted(by_role.items())), "tensors": rows,
-    "provenance": {"source": "GGUF tensor table", "weight_execution": "every rank-two matrix and rank-one tensor once; an expert stack k of n experts; token_embd is one row",
+    "provenance": {"source": "GGUF tensor table", "weight_execution": "every rank-two matrix and rank-one tensor once; an expert stack k of n experts; token_embd is one row, indexed gathers read one row per head",
                    "flop_definition": "two operations per dense matrix MAC"},
     "caveats": ["packed weight bytes are a lower bound, not measured DRAM traffic",
                 "activation, KV-cache, intermediates, reload, allocator, and cache effects are unmeasured",

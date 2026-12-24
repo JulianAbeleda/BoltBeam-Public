@@ -452,6 +452,71 @@
      "evidence": "torch.compile took 25.4 s cold and 0.6 s warm, the 27B AWQ on the 5090"
     }
    ]
+  },
+  "session_contention": {
+   "kind": "cost",
+   "key": [
+    "machine",
+    "engine"
+   ],
+   "unit": "share of a turn's time per foreign core of increment over the quiet bin, per metric (value); share of log tok/s or log ms (run_sd); per kernel-thread core (kernel_effect); cores (idle_ceiling, range_cores, kernel_quiet)",
+   "words": "session-ab gate 5: per metric the most one core of other programs' CPU over the quiet level slows a turn's decode or prefill (value: the largest per-bin upper 95% bound per core of increment), the run-to-run SD of identical quiet runs per unit (run_sd: lower 95% bounds), the quiet idle's ceiling (idle_ceiling) and the foreign cores up to which the effect was measured (range_cores); the kernel threads' own effect per core (kernel_effect, upper 95%) and what a quiet run shows of them per band (kernel_quiet)",
+   "how_to_measure": "boltbeam session-contention-fit --records '~/storage/boltbeam-runs/**/session_ab.json' (workflow/contention_fit.py: the rows, the ceiling, the two-way fixed-effects bins, the noise; prints the derived row beside this one); the records' extracted rows of 2026-11-25: boltbeam-runs/gate5-v3-20261125/data/rows.json",
+   "rows": [
+    {
+     "key": {
+      "machine": "a35918545223",
+      "engine": "llama.cpp"
+     },
+     "value": {
+      "decode": 0.0412,
+      "prefill": 0.0696
+     },
+     "run_sd": {
+      "decode": {
+       "warm": 0.0064,
+       "band": 0.0078,
+       "turn": 0.014
+      },
+      "prefill": {
+       "warm": 0.041,
+       "band": 0.0381,
+       "turn": 0.0426
+      }
+     },
+     "range_cores": 4.0,
+     "readings": [
+      0.0323,
+      0.028,
+      0.0254,
+      0.0347,
+      0.0422,
+      0.0184,
+      0.0231,
+      0.0155,
+      0.0705,
+      0.0352,
+      0.0296,
+      0.0373,
+      0.028,
+      0.0234,
+      0.0262,
+      0.0189
+     ],
+     "machine": "the home dev box, one RTX 5090 (32 GiB), Ryzen 7 5800X (16 threads), 31 GiB RAM",
+     "date": "2026-11-25",
+     "run": "~/storage/boltbeam-runs/gate5-v3-20261125 (data/rows.json; outputs/fit.txt)",
+     "evidence": "1,283 session_ab arm runs (11-17 to 11-25), the foreign effect per bin of increment over the quiet bin, its largest upper 95% bound (decode 4.12%, prefill 6.96%); run_sd: identical timing runs at or under the ceiling, lower 95% bounds; idle_ceiling: 1,059 timing arms' gate medians, median 0.087 + 1.645 x MAD sigma 0.047; kernel_effect: kernel-thread cores beside foreign cores, two-way fixed effects over the 54 runs (9 groups, 3,116 decode turns) with the cgroup attribution and no page read back, decode 2.22% [1.81, 2.63], prefill 2.54% [0.99, 4.09] per core, upper bounds stored; kernel_quiet: 172 bands of quiet arms (no refault, other programs at or under the ceiling), median 0.009 [0.005, 0.013] + 1.645 x MAD sigma 0.012. Foreign figures fitted on foreign cores counted machine-wide before 11-24; kernel_range: the largest kernel-thread cores in the fitted turns (1.01), beyond which the kernel effect is not measured",
+     "build": "llama.cpp b12521 tuned builds and ports (Flash-Next 256k sessions)",
+     "idle_ceiling": 0.165,
+     "kernel_effect": {
+      "decode": 0.0263,
+      "prefill": 0.0409
+     },
+     "kernel_quiet": 0.0292,
+     "kernel_range": 1.01
+    }
+   ]
   }
  }
 }

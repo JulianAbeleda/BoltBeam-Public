@@ -31,6 +31,7 @@ import sys
 from typing import Any, Callable
 
 from boltbeam.collectors import engine_builds as eb
+from boltbeam.target import compilers, toolkits
 
 
 class CannotInstall(RuntimeError):
@@ -41,16 +42,25 @@ class NotCompatible(CannotInstall):
   """The release's own requirements do not fit this machine, or cannot be read (unknown is not pass)."""
 
 
-def sh(argv:list[str], log:pathlib.Path, *, env:dict[str, str] | None = None, timeout:float = 7200.0) -> str:
+def sh(argv:list[str], log:pathlib.Path, *, env:dict[str, str] | None = None, timeout:float = 7200.0,
+       cwd:str | None = None, receipt:Callable[[dict[str, Any]], None] | None = None, combined:bool = False,
+       replace_env:bool = False) -> str:
   """Run one install command, its output appended to the build's install.log; raises naming the command and its end."""
-  proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, env={**os.environ, **(env or {})})
+  facts = {"argv": list(argv), "cwd": cwd or os.getcwd(), "log": str(log), "env_replaced": replace_env}
+  try:
+    proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, env=dict(env or {}) if replace_env else {**os.environ, **(env or {})},
+                          **({"cwd": cwd} if cwd else {}))
+  except (OSError, subprocess.SubprocessError) as exc:
+    if receipt: receipt({**facts, "rc": None, "error": f"{type(exc).__name__}: {exc}"})
+    raise
+  if receipt: receipt({**facts, "rc": proc.returncode})
   log.parent.mkdir(parents=True, exist_ok=True)
   with log.open("a") as f:
     f.write(f"$ {' '.join(argv)}\n{proc.stdout}{proc.stderr}\n")
   if proc.returncode != 0:
     raise RuntimeError(f"{pathlib.Path(argv[0]).name} {argv[1] if len(argv) > 1 else ''} exited {proc.returncode}: "
                        f"{(proc.stderr or proc.stdout).strip()[-300:]} (log {log})")
-  return proc.stdout
+  return proc.stdout + proc.stderr if combined else proc.stdout
 
 
 def probe(engine:str, path:str, run:Callable[..., Any] = subprocess.run) -> dict[str, str | None]:
@@ -129,20 +139,87 @@ def _arch(vendor) -> str:
   return "".join(m.groups())
 
 
-def _llama(spec:dict[str, Any], version:str, folder:pathlib.Path, vendor, log:pathlib.Path, fill:dict[str, Any]) -> None:
-  from boltbeam.target import toolkits
+def llama_toolchain(spec:dict[str, Any], vendor) -> tuple[dict[str, str], dict[str, Any] | None]:
   if not vendor.ggml_cmake:
     raise CannotInstall(f"BoltBeam has no llama.cpp build recipe for {vendor.vendor} GPUs (target/vendors.py ggml_cmake)")
   env = {}
   if vendor.toolkit and (tool := toolkits.tool(vendor.toolkit.tools[0], shutil.which)):  # cmake finds the compiler on PATH
     env["PATH"] = os.pathsep.join([str(pathlib.Path(tool).parent), os.environ.get("PATH", "")])
+  judged = compilers.judge(vendor)  # a compiler known to build wrong code is refused before anything is built
+  if judged and judged["state"] == "bad":
+    raise CannotInstall(f"{judged['label']} ({compilers.words(judged['parts'])}): {judged['why']}. To fix: {judged['fix']}")
+  if lack := missing_headers(spec, vendor, judged):
+    raise CannotInstall(lack)
+  return env, judged
+
+
+def llama_cmake(spec:dict[str, Any], src:pathlib.Path, build:pathlib.Path, vendor, log:pathlib.Path, fill:dict[str, Any],
+                *, run:Callable[..., str] | None = None, toolchain=None) -> dict[str, Any] | None:
+  """One configure/build phase shared by release/mod builds and reviewed local source builds."""
+  env, judged = toolchain if toolchain is not None else llama_toolchain(spec, vendor)
+  run = run or sh
+  flags = [f.format(arch=fill.get("arch") or _arch(vendor)) if "{arch}" in f else f for f in vendor.ggml_cmake]
+  _fresh_cache(build, (judged or {}).get("cmake", ()), log)
+  run(["cmake", "-S", str(src), "-B", str(build), *spec["cmake"], *flags, *fill.get("cmake", ()), *(judged or {}).get("cmake", ())], log, env=env)
+  run(["cmake", "--build", str(build), "--config", "Release", "--parallel", str(fill.get("jobs") or os.cpu_count() or 1),
+      "--target", *spec["targets"]], log, env=env)
+  return judged
+
+
+def _llama(spec:dict[str, Any], version:str, folder:pathlib.Path, vendor, log:pathlib.Path, fill:dict[str, Any]) -> dict[str, Any]:
+  toolchain = llama_toolchain(spec, vendor)
   src, build = folder / "src", folder / "build"
   if not (src / ".git").is_dir():
     sh(["git", "clone", *spec["clone"], "--branch", spec["ref"].format(version=version), spec["repo"], str(src)], log)
-  flags = [f.format(arch=_arch(vendor)) if "{arch}" in f else f for f in vendor.ggml_cmake]
-  sh(["cmake", "-S", str(src), "-B", str(build), *spec["cmake"], *flags, *fill.get("cmake", ())], log, env=env)
-  sh(["cmake", "--build", str(build), "--config", "Release", "--parallel", str(os.cpu_count() or 1),
-      "--target", *spec["targets"]], log, env=env)
+  judged = llama_cmake(spec, src, build, vendor, log, fill, toolchain=toolchain)
+  return _checked(folder, vendor, judged, fill)
+
+def missing_headers(spec:dict[str, Any], vendor, judged:dict[str, Any] | None) -> str | None:
+  """Why the toolkit cannot build this engine: a header the engine includes (install row toolkit_headers) that the
+  judged compiler's toolkit does not hold (its include/ or targets/*/include/), naming the package that ships it; None: all there.
+  Never taken from another folder: a header from no package is a change no record can name."""
+  need = (spec.get("toolkit_headers") or {}).get(getattr(vendor.toolkit, "name", None) if vendor and vendor.toolkit else None) or []
+  nvcc = next(iter((judged or {}).get("parts", {}).values()), {}).get("path")
+  if not need or not nvcc:
+    return None
+  top = pathlib.Path(nvcc).resolve().parent.parent
+  ver = next((p.get("version") for p in judged["parts"].values() if p.get("version")), "") or ""
+  major, minor = (ver.split(".") + ["?", "?"])[:2]
+  dirs = [d for d in [top / "include", *top.glob("targets/*/include")] if d.is_dir()]
+  lack = [h for h in need if dirs and not any((d / h["file"]).is_file() for d in dirs)]  # no include folder: not a toolkit read here
+  return "; ".join(f"the toolkit in {top} has no {h['file']} ({h['why']}): install {h['package'].format(major=major, minor=minor)}"
+                   for h in lack) or None
+
+
+def _fresh_cache(build:pathlib.Path, pins:Any, log:pathlib.Path) -> None:
+  """A build folder configured with another compiler than the one pinned is removed first (every object is rebuilt anyway).
+  cmake would delete its cache itself mid-configure and lose the other flags; a cache-only removal still failed on what that
+  left in the folder (measured: rebuilds from 13.5 to 13.2.86, the UI assets step, doctor-cuda-20261123)."""
+  cache = build / "CMakeCache.txt"
+  text = cache.read_text(errors="replace") if cache.is_file() else ""
+  for pin in pins:
+    var, _, want = pin[2:].partition("=")
+    got = re.search(rf"^{re.escape(var)}:[A-Z]+=(.*)$", text, re.M)
+    if got and got.group(1) != want:
+      with log.open("a") as f:
+        f.write(f"# {var} was {got.group(1)}, now {want}: the build folder is removed and built anew\n")
+      shutil.rmtree(build)
+      return
+
+
+def _checked(folder:pathlib.Path, vendor, judged:dict[str, Any] | None, fill:dict[str, Any]) -> dict[str, Any]:
+  """The engine's own check on what was built (workflow/build_check), kept on the build record; a failing one refuses the
+  build with the compiler it was made with and the fix."""
+  from boltbeam.workflow import build_check
+  if fill.get("no_build_check"):  # mods apply --no-build-check: the GPU check runs later, through doctor --check (said on the record)
+    return {"compiler": {k: judged[k] for k in ("toolkit", "parts", "state")} if judged else None,
+            "build_check": {"state": "not checked", "why": "mods apply --no-build-check: `boltbeam doctor --check --build <name>` runs it on the GPU"}}
+  res = build_check.run("llama.cpp", folder, vendor.ggml_backend, fill.get("formats"))
+  if res["state"] == "fail":
+    how = f"{judged['label']} {compilers.words(judged['parts'])}" if judged else "this compiler"
+    fix = (judged.get("fix") or compilers.table()["toolkits"][judged["toolkit"]]["fix_unknown"]) if judged else "build with another compiler version"
+    raise CannotInstall(f"the build computes wrong on this GPU ({build_check.words(res)}); it was built with {how}. To fix: {fix}")
+  return {"compiler": {k: judged[k] for k in ("toolkit", "parts", "state")} if judged else None, "build_check": res}
 
 
 def _venv(spec:dict[str, Any], version:str, folder:pathlib.Path, vendor, log:pathlib.Path, fill:dict[str, str]) -> None:
@@ -188,7 +265,7 @@ def install(engine:str, version:str, folder:pathlib.Path, vendor, fill:dict[str,
   log = folder / "install.log"
   folder.mkdir(parents=True, exist_ok=True)
   (folder / eb.MARK).write_text(f"{engine} {version}\n")
-  INSTALL[r["install"]["kind"]](r["install"], version, folder, vendor, log, fill or {})
+  extra = INSTALL[r["install"]["kind"]](r["install"], version, folder, vendor, log, fill or {}) or {}
   paths = {}
   for var, rel in r["paths"].items():
     got = next((folder / p for p in ([rel] if isinstance(rel, str) else rel) if (folder / p).exists()), None)
@@ -197,7 +274,7 @@ def install(engine:str, version:str, folder:pathlib.Path, vendor, fill:dict[str,
   if r["version"]["from"] not in paths:
     raise RuntimeError(f"{engine} {version} installed, but {r['paths'][r['version']['from']]} is not in {folder} (log {log})")
   return {"version": version, "commit": probe(engine, paths[r["version"]["from"]])["commit"], "folder": str(folder),
-          "paths": paths, "installed_at": eb.now()}
+          "paths": paths, "installed_at": eb.now(), **extra}
 
 
 def prune(state:dict[str, Any], engine:str, rm:Callable[[str], None] = shutil.rmtree) -> list[dict[str, Any]]:
@@ -205,8 +282,10 @@ def prune(state:dict[str, Any], engine:str, rm:Callable[[str], None] = shutil.rm
   recorded under deleted; a build that is not BoltBeam's stays in older with the reason (engine_builds.deletable)."""
   e = eb.entry(state, engine)
   keep, gone = [], []
+  named = {os.path.realpath(b["folder"]) for k in eb.NAMED for b in e.get(k) or [] if b.get("folder")}
   for b in e.get("older") or []:
-    if why := eb.deletable(b, state.get("root")):
+    if why := ("a named build (builds list) uses this folder" if b.get("folder") and os.path.realpath(b["folder"]) in named
+               else eb.deletable(b, state.get("root"))):
       keep.append({**b, "kept": why})
       continue
     rm(b["folder"])

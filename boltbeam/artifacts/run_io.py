@@ -34,6 +34,12 @@ def read_json(path:str | pathlib.Path) -> Any:
   p = pathlib.Path(path)
   return json.loads(p.read_text(encoding="utf-8"))
 
+def optional_record(path:pathlib.Path) -> dict[str, Any]:
+  try:
+    return read_json(path)
+  except (OSError, ValueError):
+    return {}
+
 
 def write_json(path:str | pathlib.Path, obj:Any) -> None:
   """Write one JSON artifact, deterministically (sorted keys)."""

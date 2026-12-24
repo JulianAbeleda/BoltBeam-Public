@@ -106,9 +106,15 @@ def turn_depth(t:dict[str, Any]) -> float:
   return t["prefix"] + t["predicted_n"] / 2
 
 
+def depth_cuts(context:int):
+  if type(context) is not int or context < BUCKETS:
+    raise ValueError(f"context must be at least {BUCKETS} tokens")
+  return [0, *(context * i // BUCKETS for i in range(1, BUCKETS)), None]
+
+
 def depth_buckets(turns:list[dict[str, Any]], *, context:int, row:dict[str, Any], source:str) -> dict[str, Any]:
   """A session's turns (a replay's turn rows: prefix, predicted_n, predicted_ms, prompt_ms, draft_n, draft_n_accepted)
-  by turn_depth, and the session row. row: the engine's decode row (data/kernel_families.json), for decode_steps."""
+  by turn_depth, and the session row. row: the engine's decode row (data/kernel_registry.json), for decode_steps."""
   how = {"label": "derived", "inputs": source,
          "formula": "tokens = decode_steps(predicted_n, 0), steps = decode_steps(predicted_n, accepted): tok/s = tokens / predicted_ms, step ms = "
                     "predicted_ms / steps, tokens per step = tokens / steps, acceptance = accepted / drafted, prompt ms per turn = mean(prompt_ms)"}
@@ -126,7 +132,7 @@ def depth_buckets(turns:list[dict[str, Any]], *, context:int, row:dict[str, Any]
     n, steps = sum(decode_steps(t["predicted_n"], 0, row) for t in ts), sum(decode_steps(t["predicted_n"], t.get("draft_n_accepted") or 0, row) for t in ts)
     return {**how, "lo": lo, "hi": hi, "turns": len(ts), "tokens": n, "tok_s": 1e3 * n / ms, "step_ms": ms / steps, "tokens_per_step": n / steps,
             "acceptance": acc / drafted if drafted else None, "prompt_ms_per_turn": sum(t.get("prompt_ms") or 0.0 for t in ts) / len(ts)}
-  cuts = [0, *(context * i // BUCKETS for i in range(1, BUCKETS)), None]
+  cuts = depth_cuts(context)
   return {**how, "context": context, "rows": [r for lo, hi in zip(cuts, cuts[1:]) if (r := cut(lo, hi))], "session": cut(0, None),
           "step_rule": unknown("decode_budget's steps_expected against the verify forwards counted in a trace of the same turns")}
 
@@ -172,7 +178,8 @@ def host_functions(spec:dict[str, Any], rec:dict[str, Any], *, engine:str, row:d
   cap = hf.capture([base / c for c in spec["capture"]]) if spec.get("capture") else None
   try:
     with open(base / spec["records"]) as f:
-      folded = hf.fold(hf.read(f, spec["records"]), turns, frow, cap)
+      threads = hf.read(f, spec["records"])
+    folded = hf.fold(threads, turns, frow, cap)
   except OSError as exc:
     raise Refused(f"the timer's records cannot be read: {exc}") from None
   ref = {t["i"]: t for t in spec.get("capture_reference") or []}
@@ -194,7 +201,19 @@ def host_functions(spec:dict[str, Any], rec:dict[str, Any], *, engine:str, row:d
          "left_out": [f"turn {t.get('i')}: no span_ns" for t in rec["turns"] if not t.get("span_ns")], "skipped": folded["skipped"],
          "never_fired": folded["never_fired"], "missing": spec.get("missing") or [],
          "overhead": hf.overhead((o := spec.get("overhead") or {}).get("with_ms"), o.get("without_ms") or [], source=o.get("source", ""), reference="the run without the timer")}
-  return out, [hf.closes(pts), hf.steps_check(folded), *([hf.clock_check(folded)] if cap else [])]
+  checks = [hf.closes(pts), hf.steps_check(folded), *([hf.clock_check(folded)] if cap else [])]
+  if frow.get("prompt"):  # the prompt window per ubatch, when the row names its scope
+    pf = hf.prompt_fold(threads, [{**t, "tokens": t.get("prompt_n"), "ubatch": rec.get("ubatch")} for t in turns], frow)
+    ppts = hf.prompt_points(pf, trace=spec["records"])
+    ub = hf.ubatch_check(ppts)
+    # parts_ns (the rank, in ns) stays with prompt_closes: a figure keyed by function names carries no label of its own
+    out["prompt"] = {"points": [{k: v for k, v in q.items() if k != "parts_ns"} for q in ppts], "skipped": pf["skipped"], "apart": [k for p in ppts for k in p.get("parts_ns", {}) if k.split("@")[0] in frow["device_wait"]],
+                     "ubatches": {"label": "measured", "source": spec["records"]} if ub else
+                                 unknown("the record states no prompt tokens (turn prompt_n) or no ubatch size: a session-ab --host-functions run of this tree writes both")}
+    checks += [hf.prompt_closes(ppts), *([ub] if ub else [])]
+  else:
+    out["prompt"] = unknown(hf.PROMPT_TEST)
+  return out, checks
 
 
 # --- memory: the device's samples, the margin, the ledger ------------------------------------------------------------
@@ -256,7 +275,8 @@ def reconcile(checks:list[dict[str, Any]], record:Any = None) -> dict[str, Any]:
 # --- output labels ---------------------------------------------------------------------------------------------------
 
 def _rows(name:str, key:str) -> list[dict[str, Any]]:
-  return json.loads((DATA / name).read_text()).get(key) or []
+  from boltbeam.core.refused import owner_rows
+  return owner_rows(DATA / name).get(key) or []
 
 
 def output_label(engine:str, setting:str, value:Any = None) -> dict[str, Any] | None:
@@ -355,7 +375,7 @@ def audit(rec:dict[str, Any], *, engine:str, row:dict[str, Any], base:pathlib.Pa
   used, outside?, shapes + unit_bytes?}, host_points (+ host_apart), host_functions (host_functions()), roles {roles, step_ms}, arms (run folders, relative to base), expert_cache {log |
   cache, host}. The token rule is the engine's row: a record that states its own is refused. A failed check sets `refused`."""
   if "tokens_from_prompt" in rec:
-    raise Refused("the record states tokens_from_prompt: the step rule is the engine's decode row (data/kernel_families.json), not the record's")
+    raise Refused("the record states tokens_from_prompt: the step rule is the engine's decode row (data/kernel_registry.json), not the record's")
   out: dict[str, Any] = {"schema": SCHEMA}
   checks = []
   if rec.get("turns"):
@@ -419,6 +439,19 @@ def lines(out:dict[str, Any]) -> list[str]:
     o = f["overhead"]
     said.append("the timer's overhead: " + (o["words"] if o["value"] is not None else f"unknown; test: {o['test']}"))
     said += [f"host functions {what}: " + "; ".join(f[k]) for what, k in (("not timed", "missing"), ("never fired", "never_fired"), ("left out", "left_out"), ("skipped", "skipped")) if f[k]]
+    pr = f.get("prompt") or {}
+    if "points" not in pr:
+      said.append(f"prompt host functions: unknown; test: {pr.get('test')}")
+    for p in pr.get("points", []):
+      if "refused" in p:
+        said.append(f"prompt host functions: {p['refused']}")
+        continue
+      said.append(f"prompt host functions, turn {p['i']} ({p['depth'] / 1e3:.1f}k): window {p['window_s']:.3f} s = {p['ubatches']:,} ubatches ({p['unit']}) x {p['ms_per_ubatch']:.3f} ms"
+                  + (f"; {p['tokens']:,} tokens at -ub {p['ubatch']}" if p.get("tokens") and p.get("ubatch") else "") + f"; request to first ubatch {p['lead_ns'] / 1e6:.1f} ms (outside the window)"
+                  + "; wall time on the host thread (a device wait is the function's own time: " + (", ".join(sorted(set(pr["apart"]))) or "none named") + "), not its part in GPU-idle gaps")
+      said.append("| function | ms a ubatch | calls a ubatch | s a turn |\n|---|---|---|---|")
+      said += [f"| {r['part']} | {r['ms_per_ubatch']:.3f} | {r['calls_per_ubatch']:.2f} | {r['s_per_turn']:.3f} |" for r in p["rank"] if r["ms_per_ubatch"] >= 0.0005]
+    said += [f"prompt host functions skipped: {x}" for x in pr.get("skipped", [])]
   if (m := out.get("memory")) and "refused" not in m:
     g, d = m["measured"], m["derived"]
     said.append(f"memory: used at load {g['used_at_load']:,.0f}, peak {g['peak']:,.0f}, growth {d['growth']:,.0f}, largest rise {d['largest_rise']:,.0f}, "

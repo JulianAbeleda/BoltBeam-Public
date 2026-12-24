@@ -9,10 +9,10 @@ collector (metal_native.py) takes the same rows from here.
 It writes no probe evidence and no kernel rows. BoltBeam's building-block probe kernels are Metal (MSL) only, and
 no fork path writes boltbeam.probe_evidence.v1, so on other GPUs the probe request stays open and says why.
 
-llama-bench is found in this order: the --llama-bench path given, $BOLTBEAM_LLAMA_BENCH, then PATH.
+llama-bench is the --llama-bench path given, else the selected build's (collectors/engine_builds.selected).
 
 Batch. llama-bench decodes one stream. A batch of B streams is timed with llama-batched-bench from the same
-llama.cpp ($BOLTBEAM_LLAMA_BATCHED_BENCH, else next to llama-bench, else PATH): `-npp C -ntg N -npl B`, each of B
+llama.cpp build (the selected build's): `-npp C -ntg N -npl B`, each of B
 streams with its own C-token prompt, then N decode steps of B tokens. Its t_tg over N is one step.
 """
 from __future__ import annotations
@@ -62,31 +62,30 @@ class CannotMeasure(RuntimeError):
 
 def find(llama_bench:str = DEFAULT, env:dict[str, str] | None = None, *, build:str | None = None) -> str | None:
   """The llama-bench to run: the one beside `build` (a program of the build a run measured with, as a replay's server:
-  its captures time that build), an explicit path, then $BOLTBEAM_LLAMA_BENCH, then PATH, then what the engine scan
-  saved (collectors/engine_scan.py). None when there is none."""
-  from boltbeam.collectors import engine_scan
-  env = os.environ if env is None else env
+  its captures time that build), an explicit path, else the selected build's (engine_builds.selected: --build, the env
+  vars, current, then PATH or the scan only when nothing names a build). None when that build has none: another
+  build's is never used in its place."""
+  from boltbeam.collectors import engine_builds
   if build and (beside := pathlib.Path(build).expanduser().resolve().parent / DEFAULT).is_file():
     return str(beside)
   if llama_bench != DEFAULT:
     return llama_bench if pathlib.Path(llama_bench).expanduser().is_file() else shutil.which(llama_bench)
-  if env.get(ENV):
-    path = pathlib.Path(env[ENV]).expanduser()
-    return str(path) if path.is_file() else None
-  return shutil.which(DEFAULT) or engine_scan.saved(ENV)
+  return engine_builds.program(PROVIDER, ENV, env=env)
 
 
 def find_batched(env:dict[str, str] | None = None) -> str | None:
-  """llama-batched-bench: $BOLTBEAM_LLAMA_BATCHED_BENCH, else next to the llama-bench in use, else PATH."""
-  env = os.environ if env is None else env
-  if env.get(BATCHED_ENV):
-    path = pathlib.Path(env[BATCHED_ENV]).expanduser()
-    return str(path) if path.is_file() else None
-  bench = find(DEFAULT, env)
-  if bench and (pathlib.Path(bench).parent / BATCHED).is_file():
-    return str(pathlib.Path(bench).parent / BATCHED)
-  from boltbeam.collectors import engine_scan
-  return shutil.which(BATCHED) or engine_scan.saved(BATCHED_ENV)
+  """llama-batched-bench of the selected build (as find), or None."""
+  from boltbeam.collectors import engine_builds
+  return engine_builds.program(PROVIDER, BATCHED_ENV, env=env)
+
+
+def launch_env(program:str) -> dict[str, str]:
+  """The library path a program of the selected build starts with (its own folder first), refused when an engine
+  variable or the inherited library path names another build (engine_builds.selected)."""
+  from boltbeam.collectors import engine_builds
+  if not pathlib.Path(program).expanduser().is_file():  # a bare name is no build's program: nothing to pin
+    return {}
+  return engine_builds.launch_env(engine_builds.selected(PROVIDER, given=program))
 
 
 def batched_argv(binary:str, model:pathlib.Path | str, context:int, tokens:int, batches:list[int],
@@ -122,7 +121,7 @@ def batched_points(text:str, tokens:int) -> list[dict[str, Any]]:
 def bench_batched(binary:str, model:pathlib.Path, context:int, batches:list[int], layout_args:list[str] | None = None,
                   env:dict[str, str] | None = None, tokens:int = 32, cwd:pathlib.Path | None = None) -> list[dict[str, Any]]:
   cmd = batched_argv(binary, model, context, tokens, batches, layout_args)
-  proc = subprocess.run(cmd, capture_output=True, text=True, timeout=1800, env={**os.environ, **(env or {})}, cwd=cwd)
+  proc = subprocess.run(cmd, capture_output=True, text=True, timeout=1800, env={**os.environ, **launch_env(binary), **(env or {})}, cwd=cwd)
   if proc.returncode != 0:
     raise RuntimeError(f"llama-batched-bench exited {proc.returncode}: {proc.stderr.strip()[-300:]}")
   got = batched_points(proc.stdout, tokens)
@@ -133,9 +132,16 @@ def bench_batched(binary:str, model:pathlib.Path, context:int, batches:list[int]
 
 def available(env:dict[str, str] | None = None) -> str | None:
   """Why llama.cpp cannot measure here, or None when it can."""
-  if find(DEFAULT, env) is None:
+  from boltbeam.collectors import llama_server_decode as server
+  from boltbeam.collectors import engine_builds
+  try:
+    sel = engine_builds.selected(PROVIDER, None, env)
+    absent = find(DEFAULT, env) is None and server.find(None, env) is None
+  except ValueError as exc:  # engine_builds.NotSelected: the selectors disagree, said
+    return str(exc)
+  if absent and not sel.get("root"):
     return f"llama-bench was not found in ${ENV} or on PATH"
-  return None
+  return f"{sel['name']} ({sel['bin']}) has neither llama-bench nor llama-server" if absent else None
 
 
 def decode_argv(llama_bench:str, model:pathlib.Path | str, depth:int, tokens:int, extra:list[str] | None = None) -> list[str]:
@@ -173,15 +179,16 @@ def role_time(run:pathlib.Path, *, target, model:str, model_id:str, context:int,
                                      f"attribution across devices is not built, so this run has the whole step only ({LIMITED})",
                                      key="row_split")
   bench = find(llama_bench)
-  if bench is None:
-    raise CannotMeasure(available() or "llama-bench is missing", f"export {ENV}=/path/to/llama-bench")
+  if bench is None and llama_bench != DEFAULT or available() is not None:
+    raise CannotMeasure(available() or f"llama-bench is missing: {llama_bench}", f"export {ENV}=/path/to/llama-bench")
   from boltbeam.collectors import llama_server_decode as server
-  if server.needs_server(run, bench):  # settings only llama-server of this build runs (its fork row's flags)
+  if bench is None or server.needs_server(run, bench):  # no bench in the build, or settings only its llama-server runs
     if batch != 1 or gpus > 1 or flags:
       raise CannotMeasure("the requested settings run only in llama-server, whose capture times one stream on one GPU",
                           "measure one stream on one GPU")
     return server.role_time(run, target=target, model=model, model_id=model_id, context=context, bench=bench)
   extra, env = engine_args(layout, PROVIDER, bench) if gpus > 1 else ([], {})
+  env = {**launch_env(bench), **env}
   from boltbeam.collectors.capture_settings import llama_flags
   extra = [*extra, *llama_flags(run, context, capture=True, binary=bench), *(flags or [])]
   raw = raw or run / RAW
@@ -305,7 +312,7 @@ def bench_decode(llama_bench:str, model:pathlib.Path, depth:int, layout_args:lis
       cmd = decode_argv(llama_bench, model, depth, count, layout_args)
       stem = raw / f"{repeat + 1}-{label}"
       stem.with_suffix(".command.json").write_text(pretty_json(cmd))
-      proc = subprocess.run(cmd, capture_output=True, text=True, timeout=900, env={**os.environ, **(env or {})}, cwd=cwd)
+      proc = subprocess.run(cmd, capture_output=True, text=True, timeout=900, env={**os.environ, **launch_env(llama_bench), **(env or {})}, cwd=cwd)
       stem.with_suffix(".stdout").write_text(proc.stdout)
       stem.with_suffix(".stderr").write_text(proc.stderr)
       if proc.returncode != 0:
@@ -378,8 +385,8 @@ def preflight(target_id:str, model:str | pathlib.Path, *, run:str | pathlib.Path
                         f"on the machine with {target_id}: pipeline MODEL --run {run} --target {target_id} --measure auto")
   path = model_file(model)
   bench = find(llama_bench, env)
-  if bench is None:
-    raise CannotMeasure(f"llama-bench was not found in ${ENV} or on PATH, so there is no whole-step decode time",
+  if bench is None and (llama_bench != DEFAULT or available(env) is not None):  # a build with a server only measures through it
+    raise CannotMeasure(f"{available(env) or 'llama-bench was not found: ' + llama_bench}, so there is no whole-step decode time",
                         f"export {ENV}=/path/to/llama.cpp/build/bin/llama-bench, then measure again")
   return {"target": target, "model": path, "llama_bench": bench}
 
@@ -444,7 +451,7 @@ def measure(run:pathlib.Path, *, timing_out:pathlib.Path | None = None, llama_be
   if request.get("workload") != "decode":
     raise CannotMeasure("llama-bench-decode times decode only; this run is prefill", "plan the run with workload decode")
   from boltbeam.collectors import llama_server_decode as server
-  if server.needs_server(run, facts["llama_bench"]):  # settings only llama-server of this build runs (its fork row's flags)
+  if facts["llama_bench"] is None or server.needs_server(run, facts["llama_bench"]):  # no bench in the build, or its server's settings
     if gpus > 1 or any(int(b) > 1 for b in batches):
       raise CannotMeasure("the requested settings run only in llama-server, which BoltBeam times for one stream on one GPU",
                           "measure batch 1 on one GPU")

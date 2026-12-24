@@ -4,7 +4,7 @@
   "mods_repo": {
     "default_path": "~/arkey_ie_mods",
     "env": "BOLTBEAM_IE_MODS",
-    "pin": "f7a83c46317d702747248fa9d891d2dd395f408e",
+    "pin": "84001cca35f67c173f2e1f0ece20d7b39bdc63d7",
     "pin_env": "BOLTBEAM_IE_MODS_PIN",
     "pin_why": "the floor and the offline default, not the only choice: `boltbeam mods` reads the newest commit on the repo's default branch past the pin whose index schema BoltBeam reads and whose requires.boltbeam it meets (workflow/mods.resolve), the pin when that fails; --pin or $BOLTBEAM_IE_MODS_PIN reads exactly one commit",
     "url": "https://github.com/JulianAbeleda/arkey_ie_mods",
@@ -13,7 +13,7 @@
   "benchmarks": {
     "llama.cpp/1.0.0": "benchmarks/llama.cpp-1.0.0-0.3.26"
   },
-  "benchmarks_why": "where a mods version's published benchmark (speed and the quality gate) is in arkey_ie_mods, keyed engine/version; `boltbeam mods` names it beside each quality-gated mod it takes (workflow/mods.evidence). A path in the repo's master, not at the pin: the benchmark came after the pinned index",
+  "benchmarks_why": "where a mods version's published benchmark (speed and the quality gate) is in arkey_ie_mods, keyed engine/version; `boltbeam mods` names it beside each quality-gated mod it takes (workflow/mods.evidence). A path in the repo's master, not at the pin: the benchmark came after the pinned index. llama.cpp/1.0.0 is a retired version (2026-11-24): its benchmark is kept as history and names no live mod",
   "uses": {
     "llama.cpp/moe-prefill": [
       "tune"
@@ -38,11 +38,12 @@
   },
   "uses_why": "by engine/name (the mod in any version); every mod with a switch is also read by results.engine_mods, context_audit.output_label and tune.output_of",
   "plan_only": {
+    "llama.cpp/mtp-share-head": "quality-gated: the draft reads the target's output head instead of the draft file's own, so the drafts change and with them the stock target's text at some settings (onoff-ncmoe-20261124: 5/57 turns equal at -c 86016 -ncmoe 2, 40/40 at -c 65536 -ncmoe 0); text-changing switches are off by default for others (owner, 11-24), so a run on a modded build leaves it off, the draft's own head loads (+357 MB VRAM for a hot-220-style draft) and tune charges it; tune's spend fit names it (LLAMA_MTP_SHARE_HEAD=1, its draft_shared_head row) only where the same plan with it off does not fit (the 256k line); anyone may opt in by setting it on the server line",
     "llama.cpp/rs-one-copy": "costs +0.12 ms a decode step [0.04, 0.19] (session-ab, switch on vs off); it pays only when the plan spends the memory it frees (the expert residency placement with the hot draft), so a run on a modded build leaves it off and tune's spend fit names it (LLAMA_RS_ONE_COPY=1) when its plan uses the freed MiB",
     "llama.cpp/kv-stream": "costs -8.6 tok/s warm decode [-17.8, +0.6] at 128k where everything fits without it (session-ab, 3 pairs, N 65,536 vs off); it pays only where the memory it frees buys expert residency (256k: 220.0 vs 184.4 tok/s), so a run on a modded build leaves it off and tune's spend fit names it (LLAMA_KV_STREAM=N) when its plan uses the freed MiB",
     "llama.cpp/rbudget-backend": "keeps -bs on under a thinking budget; its gain (+13.8 tok/s warm decode at 256k, replies identical) was measured on one chip and model shape only, so a run on a modded build leaves it off and tune's LLAMA_RBUDGET_BACKEND row sets it where that measurement holds (with -bs under the cap) and states it elsewhere",
     "llama.cpp/graph-cpy-kernel": "lets CUDA graphs update in place (rebuilds 0.280 -> 0.012 a decode step at 256k, replies identical) but no speed gain has resolved (+0.3 tok/s [-2.8, +3.5], 3 pairs), so a run on a modded build leaves it off and tune's GGML_CUDA_GRAPH_CPY_KERNEL row states it with its evidence",
-    "llama.cpp/1.0.0/sparse-split": "1.0.0 is frozen: its sm_120 evidence row (sparse-chain-20261119, measured) lets the build carry the mod, but a run on a 1.0.0 modded build leaves its switch off as it was before the pin moved to 617b227; b12521's sparse-split is unaffected (this key names the 1.0.0 mod only)"
+    "llama.cpp/1.0.0/sparse-split": "history: 1.0.0 is retired (arkey_ie_mods f1e266a, retired.versions, 2026-11-24), so no live row carries this mod and a 1.0.0 build's record sets no switch; before that, 1.0.0 was frozen: its sm_120 evidence row (sparse-chain-20261119, measured) lets the build carry the mod, but a run on a 1.0.0 modded build leaves its switch off as it was before the pin moved to 617b227; b12521's sparse-split is unaffected (this key names the 1.0.0 mod only)"
   },
   "plan_only_why": "mods whose switch a run on a modded build does not turn on by itself (workflow/mods.run_env): tune names it where it pays, its spend fit when its plan pays for the memory it frees, or the mod's own row where its gain was measured (engine/name, as uses, for the mod in every version; engine/version/name for one version's mod)",
   "install_paths": {

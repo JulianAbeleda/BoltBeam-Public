@@ -1,0 +1,204 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "boltbeam.kernel_manifest.v2",
+  "title": "Kernels an opt-in engine mod may run in place of a window of the engine's own nodes",
+  "description": "Version 2 of the contract between BoltBeam and an engine's kernel mod (v1: kernel_manifest.schema.json). An entry matches a WINDOW of the engine's graph: several ops wired to each other (src: another op of the window, or an outside value by name), each with its type, shape and, where it is strided, its byte strides; the inputs a live output may occupy exactly (alias_ok); the kernel file with its sha256, and the sha256 of the source it was compiled from (BoltBeam's CPU check is of that source); the launch, the arguments and the evidence, with the compile flags the check rebuilds it with and the search candidate it was made for. search/manifest_writer.py writes it (source_sha256 and candidate_hash always) and reads v1 and earlier v2 lists, which may lack those two. A placeholder kernel (no kernel yet: the match gate needs none) is never timed or installed. builds: the entry's kernel per chip architecture (kernels are published per arch); kernel stays the build of the entry's target's arch, which today's hook loads. launches (hook R5): a sequence of kernels in place of kernel / launch / args, with scratch slots an argument {scratch: slot} names; its builds[arch] is the list of its launches' kernels, in order. tolerance_mode: how the check mode reads tolerance. identity: exact (the default, bit for bit on the device) or lossy with its lossy block ($defs/lossy: evidence, quality deltas, check envelope).",
+  "$defs": {
+    "lossy": {
+      "type": "object", "required": ["evidence", "quality", "range"], "additionalProperties": false,
+      "if": {"properties": {"scope": {"const": "arm"}}, "required": ["scope"]}, "then": {"not": {"required": ["envelope"]}}, "else": {"required": ["envelope"]},
+      "description": "a lossy declaration (identity: lossy; a session-ab arm's --lossy file holds identity and this block): the quality run's record ($defs/lossy_evidence), its deltas with intervals (loop_rate and pass_rate at least) and the check envelope. search/identity.declared judges it: the evidence file present and of its sha256, of this kernel (its kernel_sha256), each delta the evidence's own and non-inferior over at least 100 items against the margin of the engine's numerics-only noise pair (math/noninferior.noise_pair), the token-probability divergence within the noise run's own (math/noninferior.divergence), the envelope's tolerance at most the evidence's envelope_measured",
+      "properties": {
+        "scope": {"enum": ["kernel", "arm"], "description": "kernel (the default): a list entry or searched kernel, held to its window and device read (envelope required); arm: a session-ab arm's --lossy file (no window, no device read: no envelope; session-ab ties what the arm ran). search/identity SCOPES"},
+        "range": {"type": "object", "required": ["depth", "widths"], "additionalProperties": false,
+                  "description": "where the kernel is declared lossy (dispatched): the context depths [lo, hi] and batch widths; its evidence's divergence must be scored inside it (search/identity)",
+                  "properties": {"depth": {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 2, "maxItems": 2},
+                                 "widths": {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 1}}},
+        "evidence": {"type": "object", "required": ["path", "sha256"], "additionalProperties": false,
+                     "description": "the quality run's record: a name beside the list (or the declaration file), or an absolute path, and its sha256",
+                     "properties": {"path": {"type": "string", "minLength": 1}, "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}},
+        "quality": {"type": "array", "minItems": 2, "maxItems": 2, "description": "loop_rate and pass_rate, each once and no other, copy less original: the delta and its paired normal interval [lo, hi] at level over n, all as the evidence's rows give them",
+                    "allOf": [{"contains": {"properties": {"metric": {"const": "loop_rate"}}}}, {"contains": {"properties": {"metric": {"const": "pass_rate"}}}}],
+                    "items": {"type": "object", "required": ["metric", "delta", "lo", "hi", "level", "n"], "additionalProperties": false,
+                              "properties": {"metric": {"type": "string", "minLength": 1}, "delta": {"type": "number"}, "lo": {"type": "number"}, "hi": {"type": "number"},
+                                             "level": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1}, "n": {"type": "integer", "minimum": 2}}}},
+        "envelope": {"type": "object", "required": ["mode", "tolerance", "derived"], "additionalProperties": false,
+                     "description": "the largest difference the device identity read may show (the hook's tolerance_mode words), and how it was derived from measured noise",
+                     "properties": {"mode": {"enum": ["abs", "rel_max"]}, "tolerance": {"type": "number", "exclusiveMinimum": 0}, "derived": {"type": "string", "minLength": 1}}}
+      }
+    },
+    "lossy_evidence": {
+      "type": "object", "required": ["schema", "kernel_sha256", "engine", "arms", "divergence"],
+      "description": "a lossy declaration's evidence file (search/identity): the quality run of the kernel it names, three paired runs on the same items (the original, the copy with the kernel, and the original again under the engine's declared no-op change: its noise), and the region timer's identity read of that kernel against stock (the envelope's measured ceiling; search/identity requires envelope_measured and the divergence's candidate_hash for a kernel's declaration, none for a session arm's: scope arm)",
+      "properties": {
+        "schema": {"const": "boltbeam.lossy_evidence.v1"},
+        "kernel_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "the kernel the quality run ran: a list entry's kernel sha256 (a launches entry's manifest_writer.sequence), or a session-ab arm's build or a file its switches name"},
+        "engine": {"type": "string", "description": "the engine the runs ran on: one with a declared change that must not matter (data/speed_up.json threshold.noise.engines), the noise run's"},
+        "arms": {"type": "object", "required": ["original", "copy", "noise"],
+                 "additionalProperties": {"type": "array", "items": {"type": "object", "required": ["id", "correct", "loop", "finish"],
+                                                                     "properties": {"correct": {"type": "boolean"}, "loop": {"type": "boolean"}, "finish": {"enum": ["stop", "length"]}}}}},
+        "noise_change": {"type": "string", "minLength": 1, "description": "the declared change as the noise run ran it, in words (e.g. -b 5 -ub 5 in place of -b 1024 -ub 1024)"},
+        "divergence": {"type": "object", "oneOf": [{"required": ["how", "stride", "start", "positions", "block", "n_probs", "tokens", "base", "copy", "noise"]}, {"$ref": "#/$defs/divergence_ruling"}],
+                       "description": "the token-probability check (llama.cpp tools/perplexity's KL-divergence standard): the original's, the copy's and the noise run's next-token distributions, teacher-forced on the same positions at the kernel's own shape (adapters/llama_server_control.teacher_forced); search/identity makes the blocks from these rows (math/noninferior.blocks) and judges them (math/noninferior.divergence), at least threshold.lossy.min_items (100) blocks",
+                       "properties": {"how": {"type": "string", "minLength": 1},
+                                      "stride": {"type": "integer", "minimum": 1, "description": "tokens each request appends: a batch width the window runs at"},
+                                      "start": {"type": "integer", "minimum": 1, "description": "the prefix's tokens: the depth of the first position less stride"},
+                                      "positions": {"type": "integer", "minimum": 1, "description": "the rows' positions are exactly start + stride x (1..positions)"},
+                                      "block": {"type": "integer", "minimum": 1, "description": "consecutive positions a block (the unit of the t test); at least threshold.lossy.min_block"},
+                                      "n_probs": {"type": "integer", "minimum": 1, "description": "the top tokens every row lists; at least threshold.lossy.min_n_probs"},
+                                      "tokens": {"type": "object", "required": ["original", "copy", "noise"], "description": "each run's token list sha256 (teacher_forced's tokens), one list",
+                                                 "additionalProperties": {"type": "string", "pattern": "^[0-9a-f]{64}$"}},
+                                      "candidate_hash": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "the window: envelope_measured's"},
+                                      "base": {"$ref": "#/$defs/forced_rows"}, "copy": {"$ref": "#/$defs/forced_rows"}, "noise": {"$ref": "#/$defs/forced_rows"}}},
+        "envelope_measured": {"type": "object", "required": ["how"], "description": "the region timer's identity read of this kernel against stock, worst by mode, on the window candidate_hash names (timed() checks it), and how it was taken",
+                              "properties": {"candidate_hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"}, "abs": {"type": "number", "minimum": 0}, "rel_max": {"type": "number", "minimum": 0}, "how": {"type": "string", "minLength": 1}}}
+      }
+    },
+    "forced_rows": {"type": "array", "minItems": 100, "description": "one teacher-forced request's reply a row (at least threshold.lossy.min_items: one position a block at the least)",
+                    "items": {"type": "object", "required": ["pos", "ref", "top", "prompt_n"],
+                              "properties": {"pos": {"type": "integer"}, "ref": {"type": "integer", "description": "the reference token at pos"},
+                                             "top": {"type": "array", "minItems": 1, "items": {"type": "array", "prefixItems": [{"type": "integer"}, {"type": "number", "maximum": 0}], "minItems": 2, "maxItems": 2},
+                                                     "description": "the top pre-sampling [token, logprob] pairs"},
+                                             "prompt_n": {"type": ["integer", "null"], "description": "tokens the reply evaluated: stride on a cache hit"}}}},
+    "divergence_ruling": {"type": "object", "required": ["ruling", "by", "date", "reason", "refuting_test"],
+                          "description": "a divergence NOT measured: the owner's ruling that it is not applicable by construction (search/identity.ruling), recorded by `lossy-gate judge` as not measured; identity.judged admits no declaration on it",
+                          "properties": {"ruling": {"const": "not_applicable"}, "by": {"const": "owner"}, "date": {"type": "string", "minLength": 1},
+                                         "reason": {"type": "string", "minLength": 1}, "refuting_test": {"type": "string", "minLength": 1, "description": "the measurement that would overturn the ruling"}}},
+    "kernel": {
+      "type": "object", "required": ["file", "sha256", "symbol", "format"], "additionalProperties": false,
+      "properties": {
+        "file": {"type": "string", "description": "relative to the manifest, in its folder"},
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "source_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "the source the file was compiled from"},
+        "symbol": {"type": "string"},
+        "format": {"enum": ["cubin", "ptx", "hsaco"]},
+        "placeholder": {"type": "boolean"}
+      }
+    },
+    "launch": {
+      "type": "object", "required": ["grid", "block"], "additionalProperties": false,
+      "properties": {
+        "grid": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "integer", "minimum": 1}},
+        "block": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "integer", "minimum": 1}},
+        "shared_bytes": {"type": "integer", "minimum": 0},
+        "pdl": {"type": "boolean"}
+      }
+    },
+    "args": {"type": "array", "items": {"oneOf": [
+      {"type": "object", "required": ["node", "src"], "additionalProperties": false,
+       "properties": {"node": {"type": "integer", "minimum": 0}, "src": {"type": "integer", "minimum": -1}}},
+      {"type": "object", "required": ["scalar", "type"], "additionalProperties": false,
+       "properties": {"scalar": {"type": "number"}, "type": {"enum": ["i32", "u32", "f32", "i64"]}}},
+      {"type": "object", "required": ["engine_state", "bytes"], "additionalProperties": false, "dependentRequired": {"index": ["stride"], "stride": ["index"]},
+       "description": "a named engine per-context buffer (a hook with engine_state, data/region.json kernel_list_load): base + offset + index x stride, bytes from there; index the i32 op param [node, slot] of a window node",
+       "properties": {"engine_state": {"type": "string", "minLength": 1}, "bytes": {"type": "integer", "minimum": 1}, "offset": {"type": "integer", "minimum": 0},
+                      "index": {"type": "object", "required": ["op_param_i32"], "additionalProperties": false,
+                                "properties": {"op_param_i32": {"type": "array", "minItems": 2, "maxItems": 2, "prefixItems": [{"type": "integer", "minimum": 0}, {"type": "integer", "minimum": 0, "maximum": 15}]}}},
+                      "stride": {"type": "integer", "minimum": 1}}}]}},
+    "launch_args": {"type": "array", "description": "a launch's of a launches entry: an args item, the device address of a scratch slot, or a run-time extent ne[dim] of a window tensor (node, src, dim) as an i32",
+                    "items": {"oneOf": [{"$ref": "#/$defs/args/items"}, {"type": "object", "required": ["scratch"], "additionalProperties": false, "properties": {"scratch": {"type": "integer", "minimum": 0}}},
+                                        {"type": "object", "required": ["ne"], "additionalProperties": false, "properties": {"ne": {"type": "array", "minItems": 3, "maxItems": 3, "prefixItems": [{"type": "integer", "minimum": 0}, {"type": "integer", "minimum": -1}, {"type": "integer", "minimum": 0, "maximum": 3}]}}}]}},
+    "tensor": {"type": "object", "required": ["node", "src"], "additionalProperties": false, "properties": {"node": {"type": "integer", "minimum": 0}, "src": {"type": "integer", "minimum": 0}}},
+    "kv_stream": {"type": "object", "required": ["k", "v", "mask", "lists", "counts", "n_lists", "n_kv_max"], "additionalProperties": false,
+                  "description": "a kv-stream step (hook R5): the engine's streamed K/V resolved into VRAM for the launches after it, on the scratch slots lists (n_lists x n_kv_max i32) and counts (n_lists i32)",
+                  "properties": {"k": {"$ref": "#/$defs/tensor"}, "v": {"$ref": "#/$defs/tensor"}, "mask": {"$ref": "#/$defs/tensor"}, "lists": {"type": "integer", "minimum": 0}, "counts": {"type": "integer", "minimum": 0},
+                                 "n_lists": {"type": "integer", "minimum": 1}, "n_kv_max": {"type": "integer", "minimum": 1}, "ncols1": {"type": "integer", "minimum": 1}}},
+    "extent": {"type": "integer", "minimum": -1, "not": {"const": 0}, "description": "an extent, or -1 (a launches entry's only): any up to its ne_max / src_ne_max bound, one the kernel takes as an argument"},
+    "build": {"type": "object", "required": ["file", "sha256", "symbol"], "additionalProperties": false,
+              "properties": {"file": {"type": "string", "description": "relative to the manifest, in its folder"}, "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}, "symbol": {"type": "string"}}}
+  },
+  "type": "object",
+  "required": ["schema", "engine", "entries"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "boltbeam.kernel_manifest.v2"},
+    "engine": {
+      "type": "object", "required": ["name", "builds"], "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string"},
+        "builds": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": "^[0-9a-f]{7,40}$"}}
+      }
+    },
+    "entries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "target", "match", "evidence"],
+        "if": {"required": ["identity"], "properties": {"identity": {"const": "lossy"}}}, "then": {"required": ["lossy"]}, "else": {"not": {"required": ["lossy"]}},
+        "oneOf": [{"required": ["kernel", "launch", "args"], "not": {"anyOf": [{"required": ["launches"]}, {"required": ["scratch"]}]},
+                   "properties": {"builds": {"additionalProperties": {"$ref": "#/$defs/build"}}}},
+                  {"required": ["launches"], "not": {"anyOf": [{"required": ["kernel"]}, {"required": ["launch"]}, {"required": ["args"]}]},
+                   "properties": {"builds": {"additionalProperties": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/build"}, "description": "one build a launch, in order"}}}}],
+        "additionalProperties": false,
+        "properties": {
+          "id": {"type": "string", "minLength": 1},
+          "target": {"type": "string"},
+          "sm_count": {"type": "integer", "minimum": 1, "description": "the SM count the entry's order was derived for (a stream-K split): the hook (arkey_ie_mods kernels patch with sm_count) loads it only on a device with exactly that many SMs; absent: any device of the target"},
+          "sm_count_min": {"type": "integer", "minimum": 1, "description": "the lowest SM count at which the engine runs the kernel the entry's order reproduces (e.g. MMVF over MMF by SM count): the hook (arkey_ie_mods kernels patch with sm_count_min / sm_count_max) drops it on a device with fewer SMs; absent: no lower bound"},
+          "sm_count_max": {"type": "integer", "minimum": 1, "description": "the highest such SM count, inclusive; absent: no upper bound"},
+          "match": {
+            "type": "object", "required": ["ops", "outputs"], "additionalProperties": false,
+            "properties": {
+              "ops": {"type": "array", "minItems": 1, "items": {
+                "type": "object", "required": ["op", "type", "ne"], "additionalProperties": false,
+                "properties": {
+                  "op": {"type": "string"},
+                  "type": {"type": "string"},
+                  "ne": {"type": "array", "minItems": 1, "maxItems": 4, "items": {"$ref": "#/$defs/extent"}},
+                  "src_types": {"type": "array", "items": {"type": ["string", "null"]}, "description": "per src slot its type; null: the slot must be unset (the hook's every-slot rule, arkey_ie_mods a4c5faa), null at that slot in src_ne / src_nb / src_ne_min / src_ne_max / src"},
+                  "src_ne": {"type": "array", "items": {"oneOf": [{"type": "null"}, {"type": "array", "items": {"$ref": "#/$defs/extent"}}]}},
+                  "ne_max": {"type": "array", "maxItems": 4, "items": {"type": "integer", "minimum": 1}, "description": "a launches entry's: the bound of each ne -1 (the kernel's largest extent there)"},
+                  "src_ne_max": {"type": "array", "items": {"oneOf": [{"type": "null"}, {"type": "array", "maxItems": 4, "items": {"type": "integer", "minimum": 0}}]}, "description": "per src: the bound of each -1 extent; a fixed extent's slot is not read (0 there, as the generator writes it)"},
+                  "src_ne_min": {"type": "array", "items": {"oneOf": [{"type": "null"}, {"type": "array", "maxItems": 4, "items": {"type": "integer", "minimum": 0}}]}, "description": "a launches entry's, per src: the lower bound of each -1 extent (absent, a short list or 0: none), e.g. where the engine's own path changes (its sparse-attention dispatch threshold)"},
+                  "src": {"type": "array", "items": {"oneOf": [{"type": "null"},
+                    {"type": "object", "required": ["node"], "additionalProperties": false, "properties": {"node": {"type": "integer", "minimum": 0}}},
+                    {"type": "object", "required": ["ext"], "additionalProperties": false, "properties": {"ext": {"type": "string"}}}]}},
+                  "contiguous": {"type": "boolean"},
+                  "nb": {"type": "array", "items": {"type": "integer", "minimum": -1}, "description": "byte strides; -1 (a launches entry's only): dense in that dim"},
+                  "src_nb": {"type": "array", "items": {"oneOf": [{"type": "null"}, {"type": "array", "items": {"type": "integer", "minimum": -1}}]}},
+                  "view_offs": {"type": "integer", "minimum": 0},
+                  "unary": {"type": "string"},
+                  "op_params_f32": {"type": "array", "items": {"type": "number"}},
+                  "op_params_hex": {"type": "string", "pattern": "^([0-9a-f]{2}){0,64}$", "description": "the op's leading op_params bytes, matched exactly (GGML_MAX_OP_PARAMS at most)"}
+                }}},
+              "outputs": {"type": "array", "minItems": 1, "items": {"type": "integer", "minimum": 0}},
+              "alias_ok": {"type": "array", "items": {"type": "object", "required": ["node", "src"], "additionalProperties": false,
+                                                       "properties": {"node": {"type": "integer", "minimum": 0}, "src": {"type": "integer", "minimum": 0}}}}
+            }
+          },
+          "kernel": {"$ref": "#/$defs/kernel"},
+          "builds": {
+            "type": "object", "minProperties": 1,
+            "description": "the kernel built per chip architecture (data/region.json kernel_builds names them: sm_120, gfx1201), each a file beside the list with its sha256 and symbol; the hook takes its device's arch's build (once its loader reads builds: until then it loads kernel, whose file is the build of the entry's target's arch). search/manifest_writer writes it; a list before it has none. A single kernel's entry holds one build an arch, a launches entry's a list, one build a launch (the entry's oneOf)",
+            "propertyNames": {"pattern": "^(sm_[0-9]+[a-z]?|gfx[0-9a-f]+)$"}
+          },
+          "launch": {"$ref": "#/$defs/launch"},
+          "args": {"$ref": "#/$defs/args"},
+          "launches": {"type": "array", "minItems": 1, "description": "hook R5: a sequence of launches in place of kernel / launch / args, run in order on the engine's stream; a value cut between launches that is not a live output goes through scratch",
+                       "items": {"oneOf": [{"type": "object", "required": ["kernel", "launch", "args"], "additionalProperties": false,
+                                            "properties": {"kernel": {"$ref": "#/$defs/kernel"}, "launch": {"$ref": "#/$defs/launch"}, "args": {"$ref": "#/$defs/launch_args"}}},
+                                           {"type": "object", "required": ["kv_stream"], "additionalProperties": false, "properties": {"kv_stream": {"$ref": "#/$defs/kv_stream"}}}]}},
+          "scratch": {"type": "array", "minItems": 1, "description": "device memory a launches entry's launches pass each other (an argument {scratch: slot}): slots 0..n-1 in order, contents undefined at the start of a sequence",
+                      "items": {"type": "object", "required": ["slot", "bytes"], "additionalProperties": false,
+                                "properties": {"slot": {"type": "integer", "minimum": 0}, "bytes": {"type": "integer", "minimum": 1}}}},
+          "src1_q8_1": {"type": "array", "minItems": 1, "description": "hook ext-src1q (arkey_ie_mods e0f12f9): a launches entry's launches also write a live f32 output's activation quantize (layout: the engine's q8_1 rows or few-row MMQ D4 / DS4) into a scratch slot; a later matmul reading that output takes those bytes when its own layout and byte count are these, else quantizes as stock",
+                        "items": {"type": "object", "required": ["node", "layout", "scratch", "bytes"], "additionalProperties": false,
+                                  "properties": {"node": {"type": "integer", "minimum": 0}, "layout": {"enum": ["q8_1", "mmq_few_d4", "mmq_few_ds4"]}, "scratch": {"type": "integer", "minimum": 0}, "bytes": {"type": "integer", "minimum": 1}}}},
+          "tolerance_mode": {"enum": ["abs", "rel_max"], "description": "how the hook's check mode reads tolerance: abs (default) the largest |ext - stock|, rel_max that over max|stock| per live output"},
+          "tolerance": {"type": "number", "minimum": 0},
+          "identity": {"enum": ["exact", "lossy"], "description": "the identity contract (search/identity): exact (the default) is the engine's own kernels' results bit for bit on the device, else refused for timing, install and realization; lossy only as declared, with its lossy block"},
+          "lossy": {"$ref": "#/$defs/lossy"},
+          "evidence": {
+            "type": "object", "required": ["author"],
+            "description": "the producer's own fields are kept (family, order, opts, checks, generator, ...)",
+            "properties": {
+              "author": {"enum": ["beam", "scheduler", "emitter", "generator", "ai", "human"]},
+              "compile_flags": {"type": "array", "items": {"type": "string"}},
+              "candidate_hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+            }
+          }
+        }
+      }
+    }
+  }
+}

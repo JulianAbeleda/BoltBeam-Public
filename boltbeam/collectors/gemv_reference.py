@@ -12,6 +12,7 @@ from typing import Any, Callable
 
 from boltbeam.math.numerics import TOLERANCE  # noqa: F401  (re-read here: the reference's tolerance)
 from boltbeam import formats
+from boltbeam.core.refused import owner_import   # owner tooling (exp only), refused by name where absent
 
 # Formats this reference dequantizes: the rows of data/formats.json that name one of its functions (dequant); ids,
 # layouts and metadata bytes (scales, extra bits: the rest of a block is its codes) are the rows'.
@@ -19,6 +20,7 @@ GGML_TYPES = {q: formats.row(q)["ggml"] for q in formats.field("dequant")}
 BLOCK_ELEMS, BLOCK_BYTES = ({q: formats.row(q)["block"][i] for q in GGML_TYPES} for i in (0, 1))
 METADATA_BYTES = formats.field("metadata_bytes")
 KVALUES_IQ4NL = (-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113)  # ggml-common.h kvalues_iq4nl
+KVALUES_FP4 = (0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12)  # ggml-common.h kvalues_fp4: e2m1 doubled (MXFP4, NVFP4)
 CHECK_ROWS = 9
 
 
@@ -118,6 +120,32 @@ def dequant_iq4_nl_block(blk:bytes) -> list[float]:
   return [d * KVALUES_IQ4NL[b & 0xF] for b in qs] + [d * KVALUES_IQ4NL[b >> 4] for b in qs]
 
 
+def ue4m3_half(x:int) -> float:
+  """The engine CPU's UE4M3 scale byte (ggml-impl.h ggml_ue4m3_to_fp32): 0 and 0x7F are 0, the sign bit ignored, 4 exponent
+  bits (bias 7, 0 subnormal), 3 mantissa bits, times 0.5 (kvalues_fp4 are doubled). Exact in fp32. data/formats.json scale_types."""
+  if x in (0, 0x7F):
+    return 0.0
+  e, m = (x >> 3) & 0xF, x & 7
+  return (m * 2.0 ** -9 if e == 0 else (1 + m / 8) * 2.0 ** (e - 7)) * 0.5
+
+
+def ue4m3_device_half(x:int) -> float:
+  """The engine DEVICE's UE4M3 byte (8e23278c7 common.cuh:913-940, FP8_AVAILABLE): 0x7F and 0xFF 0, else a SIGNED E4M3 / 2 (0x80: -0)."""
+  return 0.0 if x in (0x7F, 0xFF) else (-1.0 if x & 0x80 else 1.0) * ue4m3_half(x & 0x7F)
+
+
+DECODES = {"fp8_e4m3": ue4m3_device_half}   # a device scale decode by its data/region_reference.json engine_math scale_decode name
+scale_decode: dict[str, str] = {}   # region_reference.run sets it from the plan: the chip's backend's decode per scale type
+
+
+def dequant_nvfp4_block(blk:bytes) -> list[float]:
+  out = []  # block_nvfp4: d[4] UE4M3 (one per 16 values), qs[32]; sub-block s: qs[8 s + j] low nibble value j, high value j + 8
+  for s in range(4):
+    d, qs = ue4m3_half(blk[s]), blk[4 + 8 * s:12 + 8 * s]
+    out += [d * KVALUES_FP4[b & 0xF] for b in qs] + [d * KVALUES_FP4[b >> 4] for b in qs]
+  return out
+
+
 def dequant_iq4_xs_block(blk:bytes) -> list[float]:
   d, sh, sl = _half(blk, 0), struct.unpack_from("<H", blk, 2)[0], blk[4:8]  # block_iq4_xs: d, scales_h, scales_l[4], qs[128]
   out = []
@@ -142,6 +170,17 @@ def fields_q8_0(blocks) -> dict[str, Any]:
   return {"d": _np_half(blocks, 0), "q": np.ascontiguousarray(blocks[..., 2:34]).view(np.int8).astype(np.int64)}
 
 
+def planes_q8_0(raw:bytes) -> bytes:
+  """A Q8_0 tensor's bytes as the engine's planes copy (llama.cpp port inkling-xl-planes.cu:248-257 q8_0_to_planes_kernel,
+  one thread a block): every block's 32 int8 codes, blocks in storage order (codes [N][K]), then every block's f16 d
+  (scales [N][K / 32]); as many bytes as the tensor."""
+  import numpy as np
+  if len(raw) % 34:
+    raise ValueError(f"{len(raw)} bytes are not whole Q8_0 blocks of 34")
+  blocks = np.frombuffer(raw, np.uint8).reshape(-1, 34)
+  return blocks[:, 2:34].tobytes() + blocks[:, 0:2].tobytes()
+
+
 def fields_iq4_nl(blocks) -> dict[str, Any]:
   import numpy as np
   qs, kv = blocks[..., 2:18], np.array(KVALUES_IQ4NL, np.int64)
@@ -156,12 +195,40 @@ def fields_iq4_xs(blocks) -> dict[str, Any]:
   return {"d": _np_half(blocks, 0), "q": np.concatenate([kv[qs & 0xF], kv[qs >> 4]], axis=-1).reshape(*blocks.shape[:-1], 256), "sc": np.repeat(sub, 32, axis=-1)}
 
 
+def fields_nvfp4(blocks) -> dict[str, Any]:
+  """block_nvfp4 as mul_mat_vec_q reads it ON THE DEVICE: "q" the doubled e2m1 values, "ds" each value's sub-block scale as
+  the chip's backend decodes it (scale_decode, set by region_reference.run; none stated: NoReference), "d" 1 a block."""
+  import numpy as np
+  if (how := DECODES.get(scale_decode.get("ue4m3_half"))) is None:
+    NoReference = owner_import("boltbeam.collectors.region_reference", "NoReference")
+    raise NoReference("NVFP4: the engine's ue4m3_half scale decode on this chip is not stated (data/region_reference.json engine_math scale_decode)")
+  qs, kv = blocks[..., 4:36].reshape(*blocks.shape[:-1], 4, 8), np.array(KVALUES_FP4, np.int64)
+  ds = np.array([how(x) for x in range(256)], np.float32)[blocks[..., 0:4]]
+  return {"d": np.ones(blocks.shape[:-1], np.float32), "q": np.concatenate([kv[qs & 0xF], kv[qs >> 4]], axis=-1).reshape(*blocks.shape[:-1], 64),
+          "ds": np.repeat(ds, 16, axis=-1)}
+
+
+def _np_scale_min_k4(sc) -> Any:   # _scale_min_k4 of every j of scales[12] uint8 [..., 12] at once: int64 [..., 8, (scale, min)]
+  import numpy as np
+  q = np.asarray(sc).view(np.uint8).astype(np.int64)   # the bytes as _scale_min_k4 reads them (bytes())
+  lo, hi, top = q[..., 0:4], q[..., 4:8], q[..., 8:12]   # j >= 4: from q[j + 4] and the top 2 bits of q[j - 4] (scale), q[j] (min)
+  return np.stack([np.concatenate([lo & 63, (top & 0xF) | ((lo >> 6) << 4)], axis=-1), np.concatenate([hi & 63, (top >> 4) | ((hi >> 6) << 4)], axis=-1)], axis=-1)
+
+
 def fields_q4_k(blocks) -> dict[str, Any]:
   import numpy as np
-  sm = np.array([[_scale_min_k4(j, bytes(b[4:16])) for j in range(8)] for b in blocks.reshape(-1, blocks.shape[-1])], np.int64).reshape(*blocks.shape[:-1], 8, 2)
+  sm = _np_scale_min_k4(blocks[..., 4:16])
   qs = blocks[..., 16:144].reshape(*blocks.shape[:-1], 4, 32).astype(np.int64)   # pair j: low nibbles sub-block 2j, high 2j + 1
   q = np.stack([qs & 0xF, qs >> 4], axis=-2).reshape(*blocks.shape[:-1], 256)
   return {"d": _np_half(blocks, 0), "dmin": _np_half(blocks, 2), "q": q, "sc": np.repeat(sm[..., 0], 32, axis=-1), "m": np.repeat(sm[..., 1], 32, axis=-1)}
+
+
+def fields_q5_k(blocks) -> dict[str, Any]:
+  import numpy as np   # block_q5_K: dm, scales[12] (as Q4_K), qh[32], qs[128]: sub-block j's value l = its nibble | bit j of qh[l] << 4
+  f = fields_q4_k(np.concatenate([blocks[..., :16], blocks[..., 48:176]], axis=-1))
+  qh = blocks[..., 16:48].astype(np.int64)
+  f["q"] = f["q"] | (((qh[..., None, :] >> np.arange(8)[:, None]) & 1) << 4).reshape(*blocks.shape[:-1], 256)
+  return f
 
 
 def fields_q6_k(blocks) -> dict[str, Any]:
@@ -186,9 +253,9 @@ IQ1_DELTA = 0.125  # ggml-common.h IQ1S_DELTA (IQ1_M's dequantize_row_iq1_m adds
 def ggml_table(name:str) -> tuple[int, ...]:
   """A codebook format's table (GGML_TABLES) as unsigned ints, read from ggml-common.h beside the engine source the
   kernel is built from (engine_source.mmvq_source_dir): the format's own definition, not a table BoltBeam copies."""
-  from boltbeam.collectors.engine_source import NoEngineSource, mmvq_source_dir
+  from boltbeam.collectors.engine_source import NoEngineSource, format_source_dir
   size = GGML_TABLES[name]
-  text = (pathlib.Path(mmvq_source_dir()["dir"]).parent / "ggml-common.h").read_text()
+  text = (format_source_dir().parent / "ggml-common.h").read_text()
   m = re.search(r"GGML_TABLE_BEGIN\(\w+,\s*" + name + r",\s*" + size + r"\)(.*?)GGML_TABLE_END", text, re.S)
   table = tuple(int(x, 0) for x in re.findall(r"0x[0-9a-fA-F]+|\b\d+\b", m.group(1))) if m else ()
   if len(table) != GGML_TABLE_SIZES.get(size, int(size) if size.isdigit() else -1):
@@ -211,6 +278,23 @@ def dequant_iq3_s_block(blk:bytes) -> list[float]:
       s = signs[4 * k + l]
       out += [db * ((g >> 8 * j) & 0xFF) * (-1 if s & (1 << (j + 4 * h)) else 1) for h, g in ((0, g1), (1, g2)) for j in range(4)]
   return out
+
+
+def fields_iq3_s(blocks) -> dict[str, Any]:
+  """block_iq3_s as vec_dot_iq3_s_q8_1 reads it (vecdotq.cuh:1274-1310): value 32p + 4l + c = byte c of
+  iq3s_grid[qs[8p + l] | bit l of qh[p] << 8], negated where bit 4 (l % 2) + c of signs[4p + l / 2] is set; the group
+  scale of sub-block p is 1 + 2 x nibble p % 2 of scales[p / 2] (sumi *= it). The grid from ggml-common.h (ggml_table)."""
+  import numpy as np
+  lead, grid = blocks.shape[:-1], np.array(ggml_table("iq3s_grid"), np.int64)
+  qs = blocks[..., 2:66].reshape(*lead, 8, 8).astype(np.int64)                      # [.., p, l]
+  qh = blocks[..., 66:74].astype(np.int64)[..., None]                               # [.., p, 1]
+  idx = qs | (((qh >> np.arange(8)) & 1) << 8)
+  g = (grid[idx][..., None] >> (8 * np.arange(4))) & 0xFF                           # [.., p, l, c]
+  sg = blocks[..., 74:106].reshape(*lead, 8, 4).astype(np.int64)[..., np.arange(8) // 2]   # [.., p, l]: signs[4p + l / 2]
+  neg = (sg[..., None] >> (4 * (np.arange(8) % 2))[:, None] + np.arange(4)) & 1     # bit 4 (l % 2) + c
+  sc = blocks[..., 106:110].astype(np.int64)
+  sub = 1 + 2 * ((sc[..., np.arange(8) // 2] >> 4 * (np.arange(8) % 2)) & 0xF)      # [.., p]
+  return {"d": _np_half(blocks, 0), "q": np.where(neg == 1, -g, g).reshape(*lead, 256), "sc": np.repeat(sub, 32, axis=-1)}
 
 
 def _signed8(d:float, entry:int, signs:int) -> list[float]:

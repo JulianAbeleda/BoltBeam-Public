@@ -246,29 +246,14 @@ func sweepCurve(f Facts, width int) string {
 // toggle opens or closes the section the key names, and says which; ok is false for any other key. All opens the
 // table with it.
 func (s Sections) toggle(msg tea.KeyPressMsg) (Sections, key.Binding, bool) {
-	switch {
-	case key.Matches(msg, keyTable):
-		s.Table = !s.Table
-		return s, keyTable, true
-	case key.Matches(msg, keyAllCols):
-		s.All = !s.All
-		s.Table = s.Table || s.All
-		return s, keyAllCols, true
-	case key.Matches(msg, keyBudget):
-		s.Budget = !s.Budget
-		return s, keyBudget, true
-	case key.Matches(msg, keyMeasured):
-		s.Measured = !s.Measured
-		return s, keyMeasured, true
-	case key.Matches(msg, keyMachine):
-		s.Machine = !s.Machine
-		return s, keyMachine, true
-	case key.Matches(msg, keyGlossary):
-		s.Words = !s.Words
-		return s, keyGlossary, true
-	case key.Matches(msg, keyFull):
-		s.Full = !s.Full
-		return s, keyFull, true
+	for _, c := range s.controls() {
+		if key.Matches(msg, c.key) {
+			*c.open = !*c.open
+			if c.open == &s.All && s.All {
+				s.Table = true
+			}
+			return s, c.key, true
+		}
 	}
 	return s, key.Binding{}, false
 }

@@ -25,10 +25,11 @@ import json
 import math
 import os
 import pathlib
+import re
 import statistics
 from typing import Any, Callable
 
-from boltbeam.core.refused import Refused
+from boltbeam.core.refused import Refused, owner_merged, owner_rows
 from boltbeam.workflow import mods
 
 TABLE = pathlib.Path(__file__).resolve().parents[1] / "data" / "engine_knobs.json"
@@ -48,7 +49,7 @@ FACTS = {  # the engine-neutral names a formula may read: the fact and what it i
   "host_expert_bytes": "the experts this placement keeps in host RAM (the model's tensor table, per layer)",
   "model_experts": "experts per layer (0: a dense model)",
   "model_weight_bytes": "the weights the engine holds on the GPU",
-  "model_draft_layers": "the checkpoint's draft (multi-token prediction) layers",
+  "model_draft_layers": "the checkpoint's draft (multi-token prediction) layers", "given_flags": "the command's own flags (--flags): flag -> value",
   "kv_bytes_per_token": "KV cache bytes per token at the model's own type",
   "usable_ram_bytes": "available RAM less the margin, floored to a GiB (target/host.usable_ram)",
   "ram_available_bytes": "RAM available now (/proc/meminfo MemAvailable, macOS vm_stat)",
@@ -91,8 +92,8 @@ CONSTS = {"KiB": KiB, "MiB": MiB, "GiB": GiB, "True": True, "False": False, "Non
 
 def table(path:pathlib.Path = TABLE) -> dict[str, Any]:
   """The knob table, each engine's row with its adapter and MTP modules (engine_adapters.json) first, as one table."""
-  tab, mods = json.loads(path.read_text()), json.loads(ADAPTERS.read_text())["engines"]
-  tab["engines"] = {e: {**mods.get(e, {}), **row} for e, row in tab["engines"].items()}
+  tab, mods = owner_rows(path), owner_rows(ADAPTERS)["engines"]
+  tab["engines"] = {e: owner_merged(mods.get(e, {}), row) for e, row in tab["engines"].items()}   # owner rows still refuse by name
   return tab
 
 
@@ -471,7 +472,7 @@ def placed(engine:str, model:str, *, host_expert_bytes:float, ram:dict[str, Any]
       value = None
     if value is not None:
       out.append({"name": k["name"], "value": str(value), "flags": [k["name"], str(value)] if k["kind"] == "flag" else [k["name"]],
-                  "says": say(k["reason"], f) + ("; " + k["needs"] if features is None and k.get("needs") else ""), "output": output_of(k, value)["output"]})
+                  "says": say(case(k["reason"], f, ok), f) + ("; " + k["needs"] if features is None and k.get("needs") else ""), "output": output_of(k, value)["output"]})
   return out
 
 
@@ -489,7 +490,8 @@ def derive(f:dict[str, Any], features:dict[str, Any], engine:str, tab:dict[str, 
     default = f.get(k["default_from"]) if k.get("default_from") else k["default"]  # a default the build states is read from it
     row = {"name": k["name"], "kind": k["kind"], "group": k.get("group"), "default": default, "controls": k["controls"],
            "bitwise": k.get("bitwise", True), "with": k.get("with"), "with_draft": k.get("with_draft")}
-    lacks = [r for r in k.get("requires", []) if r not in features["features"]]
+    need = [str(f[r[1:-1]]) if r.startswith("{") else r for r in k.get("requires", []) if not r.startswith("{") or f.get(r[1:-1]) is not None]  # "{fact}": the feature a fact names
+    lacks = [r for r in need if r not in features["features"]]
     if lacks:
       rows.append({**row, "status": "not_in_build", "value": None, "source": None, "reason": None,
                    "provenance": {"build": features["source"], "lacks": lacks,
@@ -513,7 +515,7 @@ def derive(f:dict[str, Any], features:dict[str, Any], engine:str, tab:dict[str, 
     ok = allowed | term_names(k)
     text = lambda field, _f=f, _ok=ok: say(case(field, _f, _ok), _f)  # noqa: E731
     value, source, reason = None, "default", text(k.get("reason_default") or k.get("reason", ""))
-    prov: dict[str, Any] = {"evidence": k.get("evidence"), "features": {r: features["features"][r] for r in k.get("requires", [])}}
+    prov: dict[str, Any] = {"evidence": k.get("evidence"), "features": {r: features["features"][r] for r in need}}
     if k.get("terms"):
       prov["terms"] = {n: {"formula": e, "value": _shown(f.get(f"t.{n}"))} for n, e in k["terms"].items()}
     if k["derive"] in ("facts", "measured") and k.get("formula"):
@@ -540,7 +542,11 @@ def derive(f:dict[str, Any], features:dict[str, Any], engine:str, tab:dict[str, 
     elif got:
       prov["sweep"] = got
       reason += f" (--measure: {got.get('says') or got.get('why')})"
-    if k["derive"] == "measured" and not got and not held(k, f):
+    if (gv := given(k, f)) is not None:  # the command's own flag: its value, whatever the row would set
+      value, source, reason = gv, "flags", _words()["tune"]["from_flags"].format(flag=k["name"], value=gv) + ("; " + text(k["reason_flags"]) if k.get("reason_flags") else "")
+    if searched(k):  # a search axis: its values are session-ab arms (search), never a --measure sweep
+      prov["search"] = {"values": k["sweep"]["values"], "gate": k["sweep"]["gate"], "decided": k["sweep"]["decided_why"]}
+    elif k["derive"] == "measured" and not got and not held(k, f) and gv is None:
       s = k["sweep"]
       over = say("{x}", {"x": _try(s["candidates"], f, ok)}) if s["type"] == "choice" else s.get("points")  # a choice's points are this build's and machine's
       prov["measure"] = (f"confirm with --measure: {s['what']}" if s["type"] == "fit" else f"confirm with --measure: {s['type']} over {s['axis']} {over}")
@@ -561,7 +567,7 @@ def derive(f:dict[str, Any], features:dict[str, Any], engine:str, tab:dict[str, 
                  "reason": reason, "provenance": prov})
   for r, k in zip(rows, knobs(engine, tab)):  # a value measured with other rows at their defaults says when this setup moves them
     moved = [f"{x['name']} {x['value']}" for x in rows if x["name"] in (k.get("measured_with") or ()) and x["status"] == "set"]
-    if moved and r["status"] == "set" and r["source"] != "measured":  # measured here, it ran with them
+    if moved and r["status"] == "set" and r["source"] not in ("measured", "flags"):  # measured here, it ran with them; the command's own, nothing to say
       r["reason"] += _words()["tune"]["measured_with"].format(knobs=", ".join(k["measured_with"]), moved=", ".join(moved))
   if into is not None:
     into.update(f)
@@ -617,6 +623,15 @@ def memory_knobs(engine:str, tab:dict[str, Any], rows:list[dict[str, Any]]) -> l
   return [k for k in knobs(engine, tab) if k.get("vram") and st.get(k["name"]) in ("set", "default")]
 
 
+def given(k:dict[str, Any] | str, f:dict[str, Any], engine:str | None = None) -> str | None:
+  """A row's value (the row, or its name among engine's rows) the command's own flags give (f["given_flags"], the adapter's
+  reading of --flags), under its name or an alias (a switch given is on); None when they give none: the one lookup a given
+  flag is read through. Such a row takes that value everywhere: shown, priced and never moved by the fit or --measure."""
+  k, g = next(r for r in knobs(engine) if r["name"] == k) if isinstance(k, str) else k, f.get("given_flags") or {}
+  v = next((g[n] for n in k.get("spellings") or (k["name"], *k.get("aliases", ())) if n in g), None)
+  return "on" if v is not None and k["kind"] == "switch" else v
+
+
 def held(k:dict[str, Any], f:dict[str, Any]) -> bool:
   """A row the setup holds (its held_by fact is known: the Recommended setup's own value): neither the memory fit nor
   --measure moves it, so this page's command keeps the setup's value."""
@@ -628,7 +643,7 @@ def candidates(k:dict[str, Any], row:dict[str, Any], f:dict[str, Any], allowed:s
   formula over the facts), less those its sweep's keep rule rejects; a candidate equal to the default is the default."""
   got, keep, ok = (k.get("fit") or {}).get("candidates"), (k.get("sweep") or {}).get("keep"), allowed | term_names(k) | {"point"}
   out = [row["value"] if row["status"] == "set" else None]
-  for c in (got if isinstance(got, list) else _try(got, f, ok) or []) if got else []:
+  for c in [] if given(k, f) is not None else (got if isinstance(got, list) else _try(got, f, ok) or []) if got else []:
     c = None if c is None or str(c) == str(row["default"]) else str(c)
     if c not in out and (c is None or not keep or _holds(keep, {**f, "point": c}, ok)):
       out.append(c)
@@ -732,7 +747,7 @@ def memory_fit(rows:list[dict[str, Any]], f:dict[str, Any], engine:str, tab:dict
   ks = [k for k in ks if len(cands[k["name"]]) > 1 or not set(names_in(k["vram"])) <= inside]
   cands = {k["name"]: cands[k["name"]] for k in ks}
   kept = [n for n in cands if only and n not in only and len(cands[n]) > 1]
-  holds = {k["name"] for k in ks if held(k, f)}  # its value is the setup's: kept, and judged by its own label, not the fit's bitwise rule
+  holds = {k["name"] for k in ks if held(k, f) or (given(k, f) is not None and (k.get("held_by") or set(k.get("sets") or {}) & after_reads(engine, tab)))}  # the setup's or the command's own value, which the engine's estimate is sized at
   cands = {n: c[:1] if n in kept or n in holds else c for n, c in cands.items()}
   if not ks:
     return None
@@ -748,6 +763,7 @@ def memory_fit(rows:list[dict[str, Any]], f:dict[str, Any], engine:str, tab:dict
 
   def label(combo:dict[str, Any]) -> str:
     return ", ".join(named(by[n], v, _words()["tune"]) for n, v in combo.items())
+  unknown = {k["name"] for k in ks if (k.get("fit") or {}).get("gain") and _try(k["fit"]["gain"], {**fit_facts(ks, here, f, allowed), "value": here[k["name"]]}, allowed) is None}
   for picks in itertools.product(*(list(enumerate(c)) for c in cands.values())):
     combo = {n: v for n, (_, v) in zip(cands, picks)}
     try:
@@ -759,15 +775,17 @@ def memory_fit(rows:list[dict[str, Any]], f:dict[str, Any], engine:str, tab:dict
     said = [(_try((k.get("fit") or {}).get("gain") or "None", {**g, "value": combo[k["name"]]}, allowed),
              _try((k.get("fit") or {}).get("gain_words") or "None", {**g, "value": combo[k["name"]]}, allowed)) for k in ks]
     gain, how = math.prod(x for x, _ in said if x is not None), [h for x, h in said if x is not None and h]
+    own = all(i == 0 for k, (i, _) in zip(ks, picks) if k["name"] in unknown)  # a row whose own value's gain is unknown is not traded for a predicted one
     out.append({"values": combo, "order": tuple(i for i, _ in picks), "bytes": sum(cost.values()), "costs": cost, "gain": gain, "how": how,
-                "bitwise": all(_bitwise(k, combo[k["name"]], g, allowed) for k in ks if k["name"] not in holds), "fits": sum(cost.values()) <= b["bytes"],
-                "label": label(combo)})
-  out.sort(key=lambda c: (-c["gain"], c["order"]))
+                "bitwise": all(_bitwise(k, combo[k["name"]], g, allowed) for k in ks if k["name"] not in holds and given(k, f) is None), "fits": sum(cost.values()) <= b["bytes"],
+                "label": label(combo), "own_unknown": own})
+  out.sort(key=lambda c: (not c["own_unknown"], -c["gain"], c["order"]))
   pick = next((c for c in out if c["fits"] and (c["bitwise"] or checked)), None)
+  passed = next((c for c in sorted(out, key=lambda c: (-c["gain"], c["order"])) if pick and c["fits"] and (c["bitwise"] or checked) and c["gain"] > pick["gain"] and not c["own_unknown"]), None)  # a faster prediction passed over
   # none fits: the one that takes the least (and keeps the answers) rather than the setup's own, so a value over the budget is not shown when a smaller one is there
   least = min((c for c in out if c["bitwise"] or checked), key=lambda c: (c["bytes"], c["order"]), default=None) if pick is None else None
   return {"rows": list(cands), "budget": b, "here": here, "pick": pick, "combos": out, "uncosted": uncosted, "kept": kept,
-          "choices": len(out) + len(uncosted) > 1, "least": least if least and least["values"] != here else None}
+          "choices": len(out) + len(uncosted) > 1, "least": least if least and least["values"] != here else None, "unknown": sorted(unknown), "passed": passed}
 
 
 def fit_words(plan:dict[str, Any] | None) -> str | None:
@@ -797,7 +815,9 @@ def fit_words(plan:dict[str, Any] | None) -> str | None:
   better = [c for c in plan["combos"] if c["gain"] > pick["gain"]]
   over = [w["item"].format(label=c["label"], gib=c["bytes"] / GiB) for c in better if not c["fits"]][:4]
   unchecked = [c["label"] for c in better if c["fits"] and not c["bitwise"]][:3]
-  return said + (w["over"].format(items="; ".join(over)) if over else "") + (w["unchecked"].format(items="; ".join(unchecked)) if unchecked else "") + tail
+  kept = w["kept_unknown"].format(rows=", ".join(plan["unknown"]), label=plan["passed"]["label"], gain=plan["passed"]["gain"]) if plan.get("passed") else ""
+  free = w["estimate_probes" if b.get("ref") else "estimate_unchecked"].format(free=(b["after_load"] + b["held"] - pick["bytes"]) / GiB) if not b["measured"] and pick["values"] != plan["here"] else ""  # the fit spent memory on an unmeasured estimate
+  return said + kept + (w["over"].format(items="; ".join(over)) if over else "") + (w["unchecked"].format(items="; ".join(unchecked)) if unchecked else "") + free + tail
 
 
 def fit_overrides(plan:dict[str, Any] | None, rows:list[dict[str, Any]], source:str = "derived", says:str | None = None) -> dict[str, Any]:
@@ -805,6 +825,8 @@ def fit_overrides(plan:dict[str, Any] | None, rows:list[dict[str, Any]], source:
   pick, w, own = (plan or {}).get("pick"), _words()["tune"]["memory"], {r["name"]: r["value"] if r["status"] == "set" else None for r in rows}
   one = "_one" if plan and len(plan["rows"]) == 1 else ""
   why = pick and (w["row_measured" + one].format(label=pick["label"]) if says else w["row" + one].format(label=pick["label"], room=plan["budget"]["bytes"] / GiB, gain=pick["gain"]))
+  if pick and not says and (gone := plan.get("passed")):  # kept over a faster prediction: said as such, never "the fastest"
+    why = w["row_kept"].format(label=pick["label"], room=plan["budget"]["bytes"] / GiB, rows=", ".join(plan["unknown"]), passed=gone["label"], pgain=gone["gain"], gain=pick["gain"])
   if pick is None and (pick := (plan or {}).get("least")):
     why = w["row_least"].format(label=pick["label"], room=plan["budget"]["bytes"] / GiB)
   return {n: {"fit": True, "value": v, "source": source, "says": why, "record": {"label": pick["label"], "bytes": pick["bytes"], "gain": pick["gain"]}}
@@ -981,6 +1003,14 @@ def choice(knob:dict[str, Any], run:Callable[..., Any], rows:list[dict[str, Any]
           "stop": s["stop"], "says": says}
 
 
+def confirm_set(plan:dict[str, Any]) -> list[dict[str, Any]]:
+  """The combinations --measure times beside the setup: the CONFIRM fastest predicted that fit, and, when a row's own gain
+  is unknown, always the best that changes it (measuring is what makes that gain known)."""
+  top = [c for c in plan["combos"] if c["fits"] and c["values"] != plan["here"]][:CONFIRM]
+  move = next((c for c in plan["combos"] if c["fits"] and c["values"] != plan["here"] and not c["own_unknown"]), None) if plan.get("unknown") else None
+  return top if move is None or move in top else [*top[:CONFIRM - 1], move]
+
+
 def fit_measure(plan:dict[str, Any], rows:list[dict[str, Any]], run:Callable[..., Any], f:dict[str, Any], engine:str, tab:dict[str, Any], *,
                 prompt:int, seed:int | None = None, only:list[str] | None = None) -> dict[str, Any]:
   """--measure's memory fit: the setup (the unchecked fit's choice) runs first and last on choice's real-text replies, its
@@ -1000,7 +1030,7 @@ def fit_measure(plan:dict[str, Any], rows:list[dict[str, Any]], run:Callable[...
   if "why" in plan:
     return plan
   here, by = plan["here"], {k["name"]: k for k in ks}
-  top = [c for c in plan["combos"] if c["fits"] and c["values"] != here][:CONFIRM]
+  top = confirm_set(plan)
   combos, blind = {c["label"]: c["values"] for c in top}, {k["name"] for k in knobs(engine, tab) if k.get("output_check") is False}
   setup = next(c for c in plan["combos"] if c["values"] == here)
   if not top:  # nothing else fits the measured budget: nothing to confirm
@@ -1104,7 +1134,8 @@ def tune(model:str, engine:str, build:str | None = None, *, prompt:int = PROMPT,
          experts_in_ram:str | None = None, run:Callable[..., float] | None = None, tab:dict[str, Any] | None = None,
          memory:dict[str, Any] | None = None, l3:dict[str, Any] | None = None, say:Callable[[str], None] | None = None,
          workload:str = "chat", link:dict[str, Any] | None = None, reply:dict[str, Any] | None = None, cpu:dict[str, Any] | None = None,
-         spend:list[str] | None = None, spend_max:bool = False, measured_free:float | dict[str, float] | None = None, **options) -> dict[str, Any]:
+         spend:list[str] | None = None, spend_max:bool = False, measured_free:float | dict[str, float] | None = None, arms_base:str | None = None,
+         **options) -> dict[str, Any]:
   """The setup: the build, the facts, every row, the rendered command, and (measure) the sweeps' records. A Refused when
   the engine, its build or the model cannot be read. options go to the adapter's facts (test stand-ins). say: --measure's
   progress as a screen's pipeline lines (a stage per swept knob, a progress line per point, at most the row's points)."""
@@ -1122,7 +1153,10 @@ def tune(model:str, engine:str, build:str | None = None, *, prompt:int = PROMPT,
     if unmeasured := [k["name"] for k in knobs(engine, tab) if k["name"] in knobs_only and k["derive"] != "measured" and not k.get("vram")]:
       raise Refused(f"--measure sweeps only measured knobs; {', '.join(unmeasured)} {'is' if len(unmeasured) == 1 else 'are'} set from "
                     "the facts, with nothing to time. Drop it from --knob, or compare its values with boltbeam session-ab")
+    if axes := [k["name"] for k in knobs(engine, tab) if k["name"] in knobs_only and searched(k)]:
+      raise Refused(f"--measure does not time a search axis ({', '.join(axes)}): its values are session-ab arms; tune plans them (--arms-base, --arms-out)")
   feats = ad.detect(build)
+  base = base_arm(arms_base, engine, feats["build"]) if arms_base else None  # refused before any run
   from boltbeam.workflow import spend as sp
   if not spend and context is not None and sp.rows_of(engine, tab):  # stored measured runs of this model, this GPU's size and this build's switches
     spend = sp.defaults(model, getattr(ad, "gpu_total", lambda: None), set(feats["features"])) or None
@@ -1144,9 +1178,9 @@ def tune(model:str, engine:str, build:str | None = None, *, prompt:int = PROMPT,
     go = run or ad.launch_measure(model, feats, f, port=port, out=out, extra=extra)
     scoped = memory_fit(rows, first, engine, tab, only=knobs_only) if plan and knobs_only else plan  # what --knob lets it move
     fitted = set(scoped["rows"]) if scoped and scoped.get("choices") else set()  # measured together, at the end
-    todo = [k for k in knobs(engine, tab) if k["derive"] == "measured" and (not knobs_only or k["name"] in knobs_only)
+    todo = [k for k in knobs(engine, tab) if k["derive"] == "measured" and not searched(k) and (not knobs_only or k["name"] in knobs_only)
             and next(x for x in rows if x["name"] == k["name"])["status"] not in ("not_in_build", "not_applicable") and k["name"] not in fitted
-            and not held(k, f)]
+            and not held(k, f) and given(k, f) is None]
     together = bool(fitted)
     say = say or (lambda _line: None)
     say(f"pipeline steps: {len(todo) + together}")
@@ -1177,7 +1211,8 @@ def tune(model:str, engine:str, build:str | None = None, *, prompt:int = PROMPT,
     rows, plan = settle(f, feats, engine, tab, measured, plan=plan)
     (out / "tune.json").write_text(json.dumps({"engine": engine, "rows": rows, "measured": measured, "memory_fit": plan, "facts": f}, indent=1, default=str))
   md = mods.found(engine, feats.get("build"), feats["features"])  # its build record, else its mods' markers in its files
-  shown = mods.with_switches(ad.render(values_of(rows), f, feats, model, extra), md, f.get("mod_shape"))  # as a run on it sets them, a mod's switch only on a model with its shape
+  axes = {k["name"] for k in knobs(engine, tab) if searched(k)}  # a search axis's seed is said, not rendered: it hangs on the base arm's other switches
+  shown = mods.with_switches(ad.render(values_of([r for r in rows if r["name"] not in axes]), f, feats, model, extra), md, f.get("mod_shape"))  # as a run on it sets them, a mod's switch only on a model with its shape
   spent = None
   if spend:  # the spend fit: the ways to spend the GPU's memory at the context, ranked on the measured runs given (workflow/spend.py)
     spent = {"why": "no_facts", "what": f["spend_why"]} if f.get("spend_why") else sp.plan(f, engine, tab, model=model, records=sp.read_records(spend), context=None if spend_max else f["context_tokens"],
@@ -1189,7 +1224,149 @@ def tune(model:str, engine:str, build:str | None = None, *, prompt:int = PROMPT,
   return {"schema": "boltbeam.tune.v1", "spend": spent, "engine": engine, "model": model, "build": {**{k: v for k, v in feats.items() if k != "features"},
           "groups": groups_in(engine, feats, tab), "feature_count": len(feats["features"]), "modded": md, "mods_known": len(mods.mods(engine)),
           "series": sorted(m["id"] for m in mods.mods(engine) if m.get("state") == "series" and m.get("marker") in feats["features"])}, "facts": f, "rows": rows, **shown,
-          "measured": measured, "memory_fit": plan, "out": str(out) if out else None}
+          "measured": measured, "memory_fit": plan, "out": str(out) if out else None, **({"search": sr} if (sr := search(rows, engine, tab, base)) else {})}
+
+
+SESSION = "session"  # a search axis: its values are session-ab arms against the seed, judged by its gates (search_gates)
+
+
+def searched(k:dict[str, Any]) -> bool:
+  return (k.get("sweep") or {}).get("type") == SESSION
+
+
+def base_arm(spec:str, engine:str, build:str) -> dict[str, Any]:
+  """--arms-base FILE:NAME: that line of a session-ab arms file (NAME|BUILD|VAR=value ...|flags), the arm the planned
+  arms move one row of. Refused by name: a file or arm that is not there, an arm on another build than the one tune read
+  (the axes are that build's: a switch another build lacks would be ignored by its server)."""
+  from boltbeam.collectors.session_ab import arms_file_fields, build_of, split_env
+  from boltbeam.core.shell import split_command
+  path, _, name = spec.rpartition(":")
+  p = pathlib.Path(path).expanduser()
+  if not (path and name and p.is_file()):
+    raise Refused(f"--arms-base takes FILE:NAME, an arms file and one of its arm names; got {spec}")
+  for _, (arm, b, env, flags) in arms_file_fields(str(p)):
+    if arm == name:
+      if os.path.realpath(build_of(engine, b) or "") != os.path.realpath(build):
+        raise Refused(f"--arms-base: arm {name} runs build {b or '(none named)'}, not the build tune read ({build}): pass that build with --build")
+      env, rest = split_env(split_command(env))
+      if rest:
+        raise Refused(f"--arms-base: arm {name}'s switches field holds {' '.join(rest)}, not VAR=value: put flags in the last field")
+      return {"file": str(p), "name": name, "build": b, "env": env, "flags": split_command(flags)}
+  raise Refused(f"--arms-base: {p} has no arm named {name}")
+
+
+def _flag_at(base:dict[str, Any], k:dict[str, Any]) -> int | None:
+  """Where a flag row's flag sits in the base arm's flags; refused by name when the arm sets it so the plan cannot move
+  it (NAME=value, its own variable: the row's first requirement, a flag with no value after it)."""
+  names, flags = [k["name"], *k.get("aliases", [])], base["flags"]
+  i = next((i for i, x in enumerate(flags) if x in names), None)
+  if any(x.split("=")[0] in names and "=" in x for x in flags) or k["requires"][0] in base["env"] or i == len(flags) - 1:
+    raise Refused(f"--arms-base: arm {base['name']} sets {k['name']} in a form the plan cannot move: give it as '{k['name']} VALUE' in the flags")
+  return i
+
+
+def _moved(base:dict[str, Any], k:dict[str, Any], value:Any) -> dict[str, Any]:
+  """The base arm with one row at a value (None: unset): an env row's variable, a flag row's flag and its value."""
+  env, flags = dict(base["env"]), list(base["flags"])
+  if k["kind"] == "env":
+    env.pop(k["name"], None) if value is None else env.update({k["name"]: value})
+  elif (i := _flag_at(base, k)) is not None:
+    flags[i:i + 2] = [] if value is None else [k["name"], value]
+  elif value is not None:
+    flags += [k["name"], value]
+  return {**base, "env": env, "flags": flags}
+
+
+def _current(base:dict[str, Any], k:dict[str, Any]) -> Any:
+  if k["kind"] == "env":
+    return base["env"].get(k["name"])
+  i = _flag_at(base, k)
+  return None if i is None else base["flags"][i + 1]
+
+
+def timing_gates(engine:str, tab:dict[str, Any]) -> dict[str, dict[str, Any]]:
+  """Each timing gate kind on this machine: the least change `pairs` runs an arm resolve, z x run_sd x sqrt(2 / pairs)
+  (z at session-ab's two-sided alpha, run_sd this machine's session_contention figure); a machine with no figure of its
+  own: missing, named (session-ab would borrow another machine's; a planned gate does not)."""
+  from boltbeam.collectors.load_probe import machine_id
+  from boltbeam.workflow.session_ab import ALPHA, contention_figure
+  g, mid = tab["search_gates"], machine_id()
+  try:
+    fig = contention_figure(mid, engine)
+  except ValueError:  # no row at all
+    fig = {"measured": False}
+  z, out = statistics.NormalDist().inv_cdf(1 - ALPHA / 2), {}
+  for kind, t in g["timing"].items():
+    sd = fig["run_sd"].get(t["metric"], {}).get(t["unit"]) if fig["measured"] else None
+    out[kind] = ({"pct": 100 * z * sd * math.sqrt(2 / g["pairs"]), "sd_pct": 100 * sd, "z": z, "pairs": g["pairs"], "figure": fig["id"], "words": t["words"]} if sd else
+                 {"missing": f"session_contention run_sd {t['metric']} {t['unit']} for machine {mid} and {engine} (data/machine_figures.json): "
+                             "measure it with boltbeam session-contention-fit", "words": t["words"]})
+  return out
+
+
+def search(rows:list[dict[str, Any]], engine:str, tab:dict[str, Any], base:dict[str, Any] | None = None) -> dict[str, Any] | None:
+  """The search axes of this build (rows whose sweep is a session): each with its seed here (the row's value), values,
+  gates and the run that decided it, and the planned session-ab arms: one a value other than the current one, the rest
+  of the arm the base's (--arms-base) or, without one, said as the one change. Rows the build lacks, rows whose arm
+  needs what tune does not make (arm_needs) and the table's gaps are listed, never planned. None when the build has
+  no such row. A gate kind the table does not define is refused by name."""
+  ks = {k["name"]: k for k in knobs(engine, tab) if searched(k)}
+  got = [r for r in rows if r["name"] in ks]
+  if not any(r["status"] != "not_in_build" for r in got):
+    return None
+  g, axes = tab["search_gates"], []
+  for r in got:
+    k = ks[r["name"]]
+    s = k["sweep"]
+    if bad := [x for x in s["gate"]["exact"] if x not in g["exact"]] + [x for x in s["gate"]["timing"] if x not in g["timing"]]:
+      raise Refused(f"{engine} {k['name']}: gate kind {', '.join(bad)} is not in the knob table's search_gates")
+    here = r["value"] if r["status"] == "set" else None
+    cur = _current(base, k) if base else here
+    ax = {"name": k["name"], "family": s["family"], "seed": here, "from_flags": r["source"] == "flags", "current": cur, "values": s["values"],
+          "gate": s["gate"], "decided": s["decided_why"], "arms": [], "gate_gaps": [g["exact"][x]["gap"] for x in s["gate"]["exact"] if g["exact"][x].get("gap")]}
+    if r["status"] in ("not_in_build", "not_applicable"):
+      ax["not_planned"] = r["status"]
+    elif s.get("arm_needs"):
+      ax["not_planned"] = f"needs a {s['arm_needs']}: {s['arm_needs_why']}"
+    else:
+      for v in s["values"]:
+        if v != cur:
+          name = re.sub(r"[^A-Za-z0-9_.-]", "_", f"{k['name'].lstrip('-')}-{'unset' if v is None else v}")
+          ax["arms"].append({"name": name, "set": {k["name"]: v}, **({"arm": _moved(base, k, v)} if base else {})})
+    if base and cur != here:
+      ax["base_differs"] = True
+    axes.append(ax)
+  gaps = [x for x in tab.get("search_gaps") or [] if x["engine"] == engine]
+  return {"gates": g, "timing": timing_gates(engine, tab), "axes": axes, "gaps": gaps, "base": base}
+
+
+def arms_file(plan:dict[str, Any]) -> str:
+  """The planned arms as a session-ab arms file: the base arm first, then one arm a planned value. Refused, by name,
+  without a base arm, or when a planned arm's timing gate has no figure on this machine (a missing fact fails hard)."""
+  from boltbeam.core.shell import command_line, shell_word
+  b = (plan or {}).get("base")
+  if plan and not b:
+    raise Refused("--arms-out needs --arms-base FILE:NAME: the arm the planned arms move one row of")
+  if not plan:
+    raise Refused("--arms-out: this build has no search axis (a knob row whose sweep is a session)")
+  if missing := sorted({t["missing"] for a in plan["axes"] if a["arms"] for x in a["gate"]["timing"] if (t := plan["timing"][x]).get("missing")}):
+    raise Refused("--arms-out: no timing gate on this machine: " + "; ".join(missing))
+  def line(a, name):
+    fields = [name, a["build"], command_line(a["env"], []), " ".join(map(shell_word, a["flags"]))]
+    if bad := [x for x in fields if "|" in x]:
+      raise Refused(f"--arms-out: arm {name} holds a '|', the arms file's separator: {bad[0][:80]}")
+    return "|".join(fields)
+  out = [f"# planned by boltbeam tune from {b['file']}:{b['name']}: the base, then one arm a value of one search axis (the rest the base's)",
+         line(b, b["name"])]
+  shown = lambda v: "unset" if v is None else str(v)  # noqa: E731
+  for a in plan["axes"]:
+    if a["arms"] and a["gate_gaps"]:  # an exactness gate with no command: its arms would be judged by nothing
+      out.append(f"# {a['name']}: {len(a['arms'])} arm(s) left out: its gate has no command: {'; '.join(a['gate_gaps'])}")
+      continue
+    for x in a["arms"]:
+      out += [f"# {a['name']}: {shown(a['current'])} -> {shown(next(iter(x['set'].values())))}; exact {', '.join(a['gate']['exact'])}; timing {', '.join(a['gate']['timing'])}",
+              line(x["arm"], x["name"])]
+  return "\n".join(out) + "\n"
 
 
 def _counted(go:Callable[..., Any], say:Callable[[str], None], stage:str, most:int) -> Callable[..., Any]:
@@ -1256,13 +1433,16 @@ def text(res:dict[str, Any], tab:dict[str, Any] | None = None) -> str:
   absent = [r for r in rows if r["status"] == "not_in_build"]
   gone = sorted({r["group"] for r in absent if r["group"] and not b["groups"].get(r["group"])})
   older = [r["name"] for r in absent if r["group"] and b["groups"].get(r["group"])]
-  lacks = [r["name"] for r in absent if not r["group"]]
+  axes = {k["name"] for k in knobs(res["engine"], tab) if searched(k)}  # a search axis the build lacks is said with the axes, if any
+  lacks = [r["name"] for r in absent if not r["group"] and r["name"] not in axes]
   if older:
     lines += ["", w["older_group"].format(noun=eng["group_noun"], knobs=", ".join(older))]
   if gone and have:  # a build with none of the groups: its notes say so once (the adapter's), naming the build's own mods apart
     lines += ["", w["not_in_build"].format(groups=", ".join(gone))]
   if lacks:
     lines += ["", w["lacks"].format(engine=res["engine"], knobs=", ".join(lacks))]
+  if res.get("search"):
+    lines += ["", *search_text(res["search"], w)]
   lines += ["", w["command"], "  " + res["command"]]
   if res.get("withheld"):  # a built mod's switch left off this model's command says why
     lines += [w["withheld"], *(f"  {k} ({v['mod']}): {v['why']}" for k, v in res["withheld"].items())]
@@ -1271,6 +1451,27 @@ def text(res:dict[str, Any], tab:dict[str, Any] | None = None) -> str:
   if not res["measured"] and any(r["provenance"].get("measure") for r in rows):
     lines.append(w["measure_hint"])
   return "\n".join(lines)
+
+
+def search_text(sr:dict[str, Any], w:dict[str, Any]) -> list[str]:
+  """The search axes as lines: the timing gates here, each axis (seed, values, gates, the run that decided it, its arms
+  or why none), the gaps."""
+  b, val = sr.get("base"), lambda v: w["unset"] if v is None else str(v)  # noqa: E731
+  out = [w["search"].format(base=f"{b['file']}:{b['name']}" if b else w["search_no_base"])]
+  for kind, t in sr["timing"].items():
+    out.append("  " + (w["search_timing"].format(kind=kind, **t) if "pct" in t else w["search_timing_missing"].format(kind=kind, missing=t["missing"])))
+  for a in sr["axes"]:
+    out.append(w["search_axis"].format(family=a["family"], name=a["name"], seed=val(a["seed"]) + (w["search_from_flags"] if a["from_flags"] else ""), values=", ".join(map(val, a["values"])),
+                                       exact=", ".join(a["gate"]["exact"]), timing=", ".join(a["gate"]["timing"]), decided=a["decided"]))
+    if a["gate_gaps"]:
+      out.append("    " + w["search_gate_gap"].format(gap="; ".join(a["gate_gaps"])))
+    if a.get("base_differs"):
+      out.append("    " + w["search_base_differs"].format(current=val(a["current"])))
+    out.append("    " + (w["search_not_planned"].format(why=w.get("search_" + a["not_planned"], a["not_planned"])) if a.get("not_planned") else
+                         w["search_arms"].format(arms=", ".join(x["name"] for x in a["arms"]) or w["none"])))
+  if sr["gaps"]:
+    out += [w["search_gaps"], *(w["search_gap"].format(**g, exact=", ".join(g["gate"]["exact"])) for g in sr["gaps"])]
+  return out
 
 
 def page(res:dict[str, Any], setting_of:Callable[[dict[str, Any]], str | None] | None = None,

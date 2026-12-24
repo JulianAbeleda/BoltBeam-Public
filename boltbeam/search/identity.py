@@ -44,6 +44,12 @@
                  never produced, so it is refused; evidence with no such measurement is refused, saying what to
                  measure. No stock-against-stock elementwise noise source exists in BoltBeam (one could be measured:
                  the region timer on stock under the engine's declared change), so no number is picked.
+      scope      kernel (the default: a list entry, a searched kernel; a window and a device read, so everything above) or
+                 arm: a session-ab arm (switches, a build: no window, no device read, so no envelope and no window tie).
+                 An arm is held to the same quality and divergence (its rows' shape inside its range); what it ran is
+                 tied by session-ab (the evidence's kernel_sha256 among what that arm ran and the other arm did not:
+                 workflow/session_ab.ran). Only session-ab's declaration file (read_file) admits it; a kernel path
+                 (declared without arm) refuses it, and an arm's declaration states no envelope.
               A declaration that cannot stand is refused, as if undeclared. KV types are the precedent: q8_0 unless proven.
 Engine-blind: nothing here names an engine; the region timer, region_match.timed, manifest_writer, role_check and
 session-ab read it."""
@@ -59,6 +65,8 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from boltbeam.core.canonical import sha256_file, sha256_hex
+from boltbeam.core.refused import Refused
+from boltbeam.math import noninferior as ni
 
 
 def sequence(shas:Iterable[str]) -> str:
@@ -67,6 +75,7 @@ def sequence(shas:Iterable[str]) -> str:
 
 
 EXACT, LOSSY = "exact", "lossy"
+SCOPES = ("kernel", "arm")   # lossy.scope (module docstring, scope): a kernel (the default) or a session-ab arm
 MODES = ("abs", "rel_max")  # the hook's tolerance_mode words (kernel_manifest_v2): abs |ext - stock|, rel_max that over max |stock|
 EVIDENCE = "boltbeam.lossy_evidence.v1"   # kernel_manifest_v2 $defs/lossy_evidence
 ARMS = ("original", "copy", "noise")       # the evidence's three paired runs (math/noninferior's)
@@ -108,11 +117,16 @@ def malformed(lossy:Any) -> str | None:
   if len({r["metric"] for r in q}) != len(q) or (other := {r["metric"] for r in q} - set(QUALITY)):
     return (f"the quality deltas state {'a metric twice' if len({r['metric'] for r in q}) != len(q) else 'a metric not judged: ' + ', '.join(sorted(other))}: "
             f"each of {', '.join(QUALITY)} once, and only those (a delta shown beside the judged ones must be judged too)")
+  if (scope := lossy.get("scope", SCOPES[0])) not in SCOPES:
+    return f"scope {scope!r}: it is {' or '.join(SCOPES)} (a kernel, the default, or a session-ab arm)"
   rg = lossy.get("range")
   if not (isinstance(rg, Mapping) and isinstance(rg.get("depth"), list) and len(rg["depth"]) == 2 and all(_int(x) and x >= 1 for x in rg["depth"])
           and rg["depth"][0] <= rg["depth"][1] and isinstance(rg.get("widths"), list) and rg["widths"] and all(_int(x) and x >= 1 for x in rg["widths"])):
     return ("no range: the depths [lo, hi] and batch widths the kernel is declared lossy over (where it is dispatched) are required; its "
             "divergence must be scored inside them")
+  if scope == "arm":
+    return ("an arm's declaration states an envelope: a session arm has no device read for one to bound (scope arm: no envelope)"
+            if env is not None else None)
   if not (isinstance(env, Mapping) and env.get("mode") in MODES and _num(env.get("tolerance")) and env["tolerance"] > 0
           and isinstance(env.get("derived"), str) and env["derived"].strip()):
     return f"no check envelope: mode ({' or '.join(MODES)}), a tolerance above 0 and how it was derived from measured noise are required"
@@ -134,25 +148,33 @@ def _rows(doc:Mapping[str, Any], metric:str) -> dict[str, list[dict[str, Any]]]:
   return out
 
 
-def _forced(kl:Mapping[str, Any], doc:Mapping[str, Any], lossy:Mapping[str, Any], candidate:str | Mapping[str, Any] | None, th:Mapping[str, Any]) -> dict[str, Any]:
-  """The divergence's blocks made here from the evidence's raw teacher-forced rows (math/noninferior.blocks), never
-  read as written, and the rows tied to the kernel's shape and declared range (module docstring, divergence); raises
-  NotIdentical."""
-  from boltbeam.core.refused import Refused
-  from boltbeam.math import noninferior as ni
+def _head(kl:Mapping[str, Any], th:Mapping[str, Any], names:tuple[str, ...] = ARMS) -> tuple[int, int, int, int, int]:
+  """The divergence's shape (stride, start, positions, block, n_probs) over the floors, on one token list; raises NotIdentical."""
   lz = th["lossy"]
   if not all(_int(kl.get(f)) and kl[f] >= 1 for f in FORCED):
     raise NotIdentical(f"its divergence does not state its shape ({', '.join(FORCED)}: whole numbers >= 1) and the window it ran on (candidate_hash)")
-  stride, start, n, size, k, win = kl["stride"], kl["start"], kl["positions"], kl["block"], kl["n_probs"], kl.get("candidate_hash")
+  stride, start, n, size, k = kl["stride"], kl["start"], kl["positions"], kl["block"], kl["n_probs"]
   if size < lz["min_block"] or k < lz["min_n_probs"]:
     raise NotIdentical(f"its divergence is scored in blocks of {size} positions with the top {k} tokens, under the lossy gate's {lz['min_block']} and "
                        f"{lz['min_n_probs']} (threshold.lossy min_block, min_n_probs): adjacent positions are not independent units, and a short top "
                        "list leaves the KL's lower bound loose")
   toks = kl.get("tokens")
-  if not (isinstance(toks, Mapping) and all(isinstance(toks.get(a), str) and _SHA.fullmatch(toks[a]) for a in ARMS) and len({toks[a] for a in ARMS}) == 1):
-    raise NotIdentical("its divergence's runs do not name one token list (tokens: the sha256 teacher_forced records, the same for original, copy and noise)")
-  measured = (doc.get("envelope_measured") or {}).get("candidate_hash") if isinstance(doc.get("envelope_measured"), Mapping) else None
-  if not (isinstance(win, str) and _SHA.fullmatch(win)) or win != measured:
+  if not (isinstance(toks, Mapping) and all(isinstance(toks.get(a), str) and _SHA.fullmatch(toks[a]) for a in names) and len({toks[a] for a in names}) == 1):
+    raise NotIdentical(f"its divergence's runs do not name one token list (tokens: the sha256 teacher_forced records, the same for {', '.join(names)})")
+  return stride, start, n, size, k
+
+
+def _forced(kl:Mapping[str, Any], doc:Mapping[str, Any], lossy:Mapping[str, Any], candidate:str | Mapping[str, Any] | None, th:Mapping[str, Any]) -> dict[str, Any]:
+  """The divergence's blocks made here from the evidence's raw teacher-forced rows (math/noninferior.blocks), never
+  read as written, and the rows tied to the kernel's shape and declared range (module docstring, divergence); raises
+  NotIdentical."""
+  stride, start, n, _, _ = head = _head(kl, th)
+  win = kl.get("candidate_hash")
+  measured =(doc.get("envelope_measured") or {}).get("candidate_hash") if isinstance(doc.get("envelope_measured"), Mapping) else None
+  arm = lossy.get("scope") == "arm"   # a session arm: no window (module docstring, scope); its run tie is session-ab's
+  if arm and candidate is not None:
+    raise NotIdentical("an arm's declaration (scope arm) judged against a kernel window: a kernel is held to its window and device read")
+  if not arm and (not (isinstance(win, str) and _SHA.fullmatch(win)) or win != measured):
     raise NotIdentical(f"its divergence was teacher-forced on window {str(win)[:12]}, not the window its envelope was measured on ({str(measured)[:12]}): "
                        "both are reads of the one kernel at its own shape")
   rg = lossy["range"]
@@ -160,7 +182,7 @@ def _forced(kl:Mapping[str, Any], doc:Mapping[str, Any], lossy:Mapping[str, Any]
   if stride not in rg["widths"] or lo < deep[0] or hi > deep[1]:
     raise NotIdentical(f"its divergence was scored at depth {lo}-{hi} with appends of {stride} tokens, not inside the range the kernel is declared lossy "
                        f"over (depth {deep[0]}-{deep[1]}, widths {', '.join(map(str, rg['widths']))}): the check must run where the kernel is dispatched")
-  if candidate is not None:
+  if candidate is not None and not arm:
     want = candidate if isinstance(candidate, str) else candidate.get("candidate_hash")
     if win != want:
       raise NotIdentical(f"its divergence was teacher-forced on window {win[:12]}, not this one ({str(want)[:12]})")
@@ -169,12 +191,24 @@ def _forced(kl:Mapping[str, Any], doc:Mapping[str, Any], lossy:Mapping[str, Any]
       if stride not in widths or not set(rg["widths"]) <= widths:
         raise NotIdentical(f"its divergence appends {stride} tokens a request and its range names widths {', '.join(map(str, rg['widths']))}, not all batch "
                            f"widths this window runs at ({', '.join(map(str, sorted(widths))) or 'it states none'}): the check must run the kernel at its own shape")
-  want = {start + stride * (j + 1) for j in range(n)}   # teacher_forced's positions: the prefix, then an append of stride tokens each
+  return _scored(kl, th, head)
+
+
+def forced(kl:Mapping[str, Any], th:Mapping[str, Any]) -> dict[str, Any]:
+  """The divergence judged from its raw rows alone (shape, floors, one token list, positions, blocks, the noise line),
+  not tied to a declaration's window and range (_forced adds those): what `lossy-gate judge` reports; raises NotIdentical."""
+  return _scored(kl, th, _head(kl, th))
+
+
+def forced_arms(kl:Mapping[str, Any], th:Mapping[str, Any], names:tuple[str, ...] = ARMS) -> tuple[dict[str, list], set[int]]:
+  """The divergence's checked rows by arm (names: the original first), and the positions every arm appended exactly stride tokens at; raises NotIdentical."""
+  stride, start, n, _, k = _head(kl, th, names)
+  want ={start + stride * (j + 1) for j in range(n)}   # teacher_forced's positions: the prefix, then an append of stride tokens each
   arms = {}
-  for a in ARMS:
+  for a in names:
     rows = kl.get("base" if a == "original" else a)
     if not isinstance(rows, list) or any(not isinstance(r, Mapping) or not _int(r.get("pos")) or not _int(r.get("ref")) or "prompt_n" not in r
-                                         or not (r["prompt_n"] is None or _int(r["prompt_n"])) or not isinstance(r.get("top"), list) or len(r["top"]) != k
+                                         or not (r["prompt_n"] is None or _int(r["prompt_n"])) or not isinstance(r.get("top"), list) or len(r["top"]) != (0 if r.get("no_list") else k)
                                          or any(not (isinstance(t, list) and len(t) == 2 and _int(t[0]) and _num(t[1]) and t[1] <= 0) for t in r["top"])
                                          for r in rows):
       raise NotIdentical(f"its divergence's {a} rows are not teacher-forced rows (pos, ref, top: {k} [[token, logprob <= 0]] (n_probs), prompt_n)")
@@ -182,73 +216,149 @@ def _forced(kl:Mapping[str, Any], doc:Mapping[str, Any], lossy:Mapping[str, Any]
       raise NotIdentical(f"its divergence's {a} rows are not the {n} positions {start} + {stride} x (1..{n}) its shape states: the depth and stride the rows ran at must be the stated ones")
     arms[a] = rows
   ref = {r["pos"]: r["ref"] for r in arms["original"]}
-  if any(r["ref"] != ref[r["pos"]] for a in ARMS[1:] for r in arms[a]):
+  if any(r["ref"] != ref[r["pos"]] for a in names[1:] for r in arms[a]):
     raise NotIdentical("its divergence's runs were not teacher-forced on the same tokens (a reference token differs)")
-  keep = set.intersection(*({r["pos"] for r in arms[a] if r["prompt_n"] == stride} for a in ARMS))   # every arm appended exactly stride tokens there
+  return arms, set.intersection(*({r["pos"] for r in arms[a] if (r["prompt_n"] == stride or r.get("all_rows")) and not r.get("no_list")} for a in names))   # every arm appended exactly stride tokens there (every row of one prompt: all_rows)
+
+
+def _scored(kl:Mapping[str, Any], th:Mapping[str, Any], head:tuple[int, int, int, int, int]) -> dict[str, Any]:
+  stride, start, n, size, _ = head
+  arms, keep = forced_arms(kl, th)
+  summary = None
   try:
-    bc, bn = (ni.blocks(arms["original"], arms[a], size, stride, keep) for a in ARMS[1:])
+    lr = (kl.get("tail") or {}).get("logit_range")   # lossy_gate.divergence --model: the model's logit span, the tail's finite bound
+    bc, bn = (ni.blocks(arms["original"], arms[a], size, stride, keep, lr) for a in ARMS[1:])
+    summary = {a: {**{f: g[f] for f in ("positions", "same_top", "kld", "dp_mean", "dp_rms", "ref_outside_top", "tail")}, "bounded": len(g["bounded"]),
+                   "bounded_at": g["bounded"][:20]} for a, g in zip(ARMS[1:], (bc, bn))}
     got = ni.divergence(bc["blocks"], bn["blocks"], th)
   except Refused as e:
-    raise NotIdentical(f"divergence: {e}") from e
-  return {**got, "depth": [lo, hi], "stride": stride, "dropped": n - len(keep), "ref_outside_top": [bc["ref_outside_top"], bn["ref_outside_top"]]}
+    err = NotIdentical(f"divergence: {e}")
+    err.summary = summary   # what the rows still state (top-1 agreement, the KL or its lower bound) when the check is refused
+    raise err from e
+  return {**got, "summary": summary, "depth": [start + stride, start + stride * n], "stride": stride, "dropped": n - len(keep), "ref_outside_top": [bc["ref_outside_top"], bn["ref_outside_top"]]}
+
+
+def summary_words(s:Mapping[str, Any]) -> str:
+  """Each run's figures that need no verdict: top-1 agreement, the mean KL as a value or a lower bound (noninferior.blocks)."""
+  def kl(x):
+    k = x["kld"]
+    if k["finite"]:
+      return f"mean KL (top lists + one rest bucket) {k['mean']:.4g} (p99 {k['p99']:.4g}, max {k['max']:.4g})"
+    got = f"{k['mean_measured']:.4g} over the other {x['positions'] - x['bounded']}" if k["mean_measured"] is not None else "none"
+    return (f"mean KL at least {k['mean']:.4g}, no finite upper bound (a lower bound: {x['bounded']} of {x['positions']} positions have a KL bounded "
+            f"below only, at {', '.join(map(str, x['bounded_at']))}{' ...' if x['bounded'] > len(x['bounded_at']) else ''}; mean of the measured positions {got}; "
+            f"p99 at least {k['p99']:.4g}, max at least {k['max']:.4g})")
+  return "; ".join(f"{a} vs original over {x['positions']} positions: top-1 agreement {x['same_top']:.4%}, {kl(x)}"
+                   + (f" ({x['tail']} positions at the tail's finite upper bound)" if x.get("tail") else "") + ", reference token's probability "
+                   f"change mean {x['dp_mean']:+.4g} RMS {x['dp_rms']:.4g}" for a, x in s.items())
+
+
+def change(doc:Mapping[str, Any], th:Mapping[str, Any]) -> str:
+  """The noise run's declared change in words (the evidence's noise_change, else its engine's); raises NotIdentical for an engine with none."""
+  said = (th["noise"]["engines"].get(str(doc.get("engine"))) or {}).get("says")
+  if not said:
+    raise NotIdentical(f"its evidence names engine {doc.get('engine')!r}, which declares no change that must not matter (data/speed_up.json "
+                       "threshold.noise.engines): with no declared change there is no measured noise run to take a margin from")
+  return doc["noise_change"] if isinstance(doc.get("noise_change"), str) and doc["noise_change"].strip() else said
+
+
+def quality_metric(doc:Mapping[str, Any], th:Mapping[str, Any], metric:str) -> dict[str, Any]:
+  """Judge one required metric from its three arms, including its own noise and sample-size checks."""
+  conf, least, said = th["confidence"], th["lossy"]["min_items"], change(doc, th)
+  rows = _rows(doc, metric)
+  try:
+    got = ni.noise_pair(rows["original"], rows["copy"], rows["noise"], th)
+  except Refused as e:
+    raise NotIdentical(f"{metric}: {e}") from e
+  if (n := got["n"]) < least:
+    raise NotIdentical(f"its {metric} is judged over {n} paired items, under the {least} the lossy gate requires (threshold.lossy.min_items, owner 2026-11-21)")
+  return {**got, "derived": (
+    f"{metric}: non-inferiority, paired over the evidence's {n} items at {conf:.0%} one-sided (math/noninferior.noise_pair): the margin "
+    f"is the engine's own numerics-only noise pair (the original against its run {said}) on the same items, |loss {got['noise_loss']:+.4g}| "
+    f"+ z {got['z_margin']:.3f} SE {got['noise_se']:.4g} = {got['margin']:.4g}; the copy's loss {got['loss']:+.4g} has its worse bound "
+    f"{got['worse_bound']:+.4g} (loss + z {got['z']:.3f} SE {got['se']:.4g}), which must be at or below the margin")}
+
+
+def quality(doc:Mapping[str, Any], th:Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+  """Judge every required quality metric for a declaration. Any missing measurement refuses the declaration."""
+  return {metric: quality_metric(doc, th, metric) for metric in QUALITY}
+
+
+RULING, RULED_BY = "not_applicable", ("owner",)   # a divergence ruled out by construction, never measured: only the owner rules
+
+
+def ruling(kl:Any) -> dict[str, Any] | None:
+  """A divergence that is a ruling, not rows ({ruling: not_applicable, by: owner, date, reason, refuting_test: the
+  measurement that would overturn it}), as its judged entry (measured false); None when kl is not a ruling; raises
+  NotIdentical for a ruling that does not state all of it."""
+  if not (isinstance(kl, Mapping) and "ruling" in kl):
+    return None
+  if any(k in kl for k in ("base", "copy", "noise")):
+    raise NotIdentical("its divergence is both a ruling and measured rows: one or the other (a ruling never stands beside rows it would hide)")
+  if kl.get("ruling") != RULING or kl.get("by") not in RULED_BY or not all(isinstance(kl.get(f), str) and kl[f].strip() for f in ("date", "reason", "refuting_test")):
+    raise NotIdentical(f"its divergence is a ruling with a part missing: ruling {RULING!r}, by {' or '.join(map(repr, RULED_BY))}, date, reason and "
+                       "refuting_test (the measurement that would overturn it) are all stated")
+  return {"verdict": RULING, "measured": False, **{f: kl[f] for f in ("by", "date", "reason", "refuting_test")},
+          "derived": f"divergence NOT MEASURED: ruled not applicable by the {kl['by']} on {kl['date']}: {kl['reason']} Refuting test: {kl['refuting_test']}"}
+
+
+def divergence_words(got:Mapping[str, Any], conf:float, said:str) -> str:
+  k, dv, sk = got["blocks"], got["kld"], got["dp"]
+  return (f"divergence over {got['positions']} teacher-forced positions (depth {got['depth'][0]}-{got['depth'][1]}, appends of {got['stride']} tokens; "
+          f"{got['dropped']} cache misses dropped; reference outside a top list, counted 0, at {got['ref_outside_top'][0]} and {got['ref_outside_top'][1]}) in {k} blocks at {conf:.0%} one-sided, t {got['t']:.3f} at {k - 1} df "
+          f"(math/noninferior.divergence): mean KL from the original {dv['copy']:.4g} (SE {dv['copy_se']:.3g}), worse bound {dv['worse_bound']:.4g}, "
+          f"against the noise run's ({said}) {dv['noise']:.4g} + t {got['t_line']:.3f} SE {dv['noise_se']:.3g} = {dv['line']:.4g}; the reference "
+          f"token's probability change {sk['copy']:+.4g} (SE {sk['copy_se']:.3g}), its loss's worse bound {sk['worse_bound']:+.4g}, against the noise "
+          f"run's |{sk['noise']:+.4g}| + t SE {sk['noise_se']:.3g} = {sk['line']:.4g}"
+          + (f"; KL check BOUNDED: the copy's and the noise run's blocks hold {got['bounded'][0]} and {got['bounded'][1]} positions whose KL is a "
+             "lower bound with no finite upper bound, so its figures above are read on lower bounds and it neither passes nor fails "
+             "(teacher-force again with more n_probs to measure them)" if dv["verdict"] == "bounded" else "")
+          + (f". {summary_words(got['summary'])}" if got.get("summary") else ""))
+
+
+def stated(doc:Mapping[str, Any], th:Mapping[str, Any], metric:str, got:Mapping[str, Any] | None = None) -> dict[str, Any]:
+  """One metric's row as a declaration states it, from the evidence's own rows: delta (copy less original, of the metric
+  itself), its paired normal interval [lo, hi] at the threshold's confidence, n (got: quality_metric's, when judged
+  already). What judged() computes again and holds a declaration's row to; what lossy-gate declare writes."""
+  got = got or quality_metric(doc, th, metric)
+  good, rows, n, conf = QUALITY[metric][1], _rows(doc, metric), got["n"], th["confidence"]
+  delta = got["loss"] * (-1 if good else 1)
+  o, c = ({x["id"]: int(x["correct"]) * (1 if good else -1) for x in rows[a]} for a in ("original", "copy"))   # the metric's own value per item
+  d = [c[i] - o[i] for i in o]
+  half = statistics.NormalDist().inv_cdf(0.5 + conf / 2) * math.sqrt(sum((x - delta) ** 2 for x in d) / n / n)   # the paired interval at level
+  return {"metric": metric, "delta": delta, "lo": delta - half, "hi": delta + half, "level": conf, "n": n}
 
 
 def judged(doc:Mapping[str, Any], lossy:Mapping[str, Any], candidate:str | Mapping[str, Any] | None = None) -> dict[str, Any]:
   """Each required metric and the token-probability divergence judged from the evidence's own rows (module docstring,
   quality and divergence); candidate: the window the kernel runs on (its hash, or the candidate whose batch widths
   bind the divergence's stride), None when the caller has none. Raises NotIdentical."""
-  from boltbeam.core.refused import Refused
-  from boltbeam.math import noninferior as ni
-  th = json.loads(THRESHOLD.read_text())["threshold"]   # Speed up's table: one confidence and truncation rule; lossy: the owner's count
-  conf, said, least = th["confidence"], {r["metric"]: r for r in lossy["quality"]}, th["lossy"]["min_items"]
-  change = (th["noise"]["engines"].get(str(doc.get("engine"))) or {}).get("says")
-  if not change:
-    raise NotIdentical(f"its evidence names engine {doc.get('engine')!r}, which declares no change that must not matter (data/speed_up.json "
-                       "threshold.noise.engines): with no declared change there is no measured noise run to take a margin from")
-  change = doc["noise_change"] if isinstance(doc.get("noise_change"), str) and doc["noise_change"].strip() else change
-  out = {}
-  for metric, (_, good) in QUALITY.items():
-    rows = _rows(doc, metric)
-    try:
-      got = ni.noise_pair(rows["original"], rows["copy"], rows["noise"], th)
-    except Refused as e:
-      raise NotIdentical(f"{metric}: {e}") from e
-    n = got["n"]
-    if n < least:
-      raise NotIdentical(f"its {metric} is judged over {n} paired items, under the {least} the lossy gate requires (threshold.lossy.min_items, owner 2026-11-21)")
-    delta = got["loss"] * (-1 if good else 1)   # copy less original, of the metric itself
-    r = said[metric]
-    o, c = ({x["id"]: int(x["correct"]) * (1 if good else -1) for x in rows[a]} for a in ("original", "copy"))   # the metric's own value per item
-    d = [c[i] - o[i] for i in o]
-    half = statistics.NormalDist().inv_cdf(0.5 + conf / 2) * math.sqrt(sum((x - delta) ** 2 for x in d) / n / n)   # the paired interval at level
-    lo, hi = delta - half, delta + half
+  from boltbeam.core.refused import owner_rows
+  th = owner_rows(THRESHOLD)["threshold"]   # Speed up's table: one confidence and truncation rule; lossy: the owner's count
+  conf, said, out = th["confidence"], {r["metric"]: r for r in lossy["quality"]}, {}
+  for metric, got in quality(doc, th).items():
+    r, mine = said[metric], stated(doc, th, metric, got)
+    delta, lo, hi, n = mine["delta"], mine["lo"], mine["hi"], mine["n"]
     if r["n"] != n or abs(r["level"] - conf) > 1e-12 or any(abs(r[k] - v) > RESTATED for k, v in (("delta", delta), ("lo", lo), ("hi", hi))):
       raise NotIdentical(f"its {metric} delta is not its evidence's: declared {r['delta']:+.6g} [{r['lo']:+.6g}, {r['hi']:+.6g}] over {r['n']} at "
                          f"{r['level']:g}, the evidence's rows give {delta:+.6g} [{lo:+.6g}, {hi:+.6g}] over {n} at {conf:g} (paired, normal)")
-    words = (f"{metric}: non-inferiority, paired over the evidence's {n} items at {conf:.0%} one-sided (math/noninferior.noise_pair): the margin "
-             f"is the engine's own numerics-only noise pair (the original against its run {change}) on the same items, |loss {got['noise_loss']:+.4g}| "
-             f"+ z {got['z_margin']:.3f} SE {got['noise_se']:.4g} = {got['margin']:.4g}; the copy's loss {got['loss']:+.4g} has its worse bound "
-             f"{got['worse_bound']:+.4g} (loss + z {got['z']:.3f} SE {got['se']:.4g}), which must be at or below the margin")
     if got["verdict"] != "pass":
-      raise NotIdentical(f"its {metric} is not shown non-inferior ({got['verdict']}{': ' + got['why'] if got.get('why') else ''}): {words}")
-    out[metric] = {"delta": delta, "n": n, "margin": got["margin"], "worse_bound": got["worse_bound"], "verdict": got["verdict"], "derived": words}
+      raise NotIdentical(f"its {metric} is not shown non-inferior ({got['verdict']}{': ' + got['why'] if got.get('why') else ''}): {got['derived']}")
+    out[metric] = {"delta": delta, "n": n, "margin": got["margin"], "worse_bound": got["worse_bound"], "verdict": got["verdict"], "derived": got["derived"]}
   kl = doc.get("divergence")
+  if r := ruling(kl):   # recorded by `lossy-gate judge`; admitting a declaration on it is the owner's call, not made here
+    raise NotIdentical(f"its divergence was not measured ({r['derived']}): a declaration is admitted on a measured divergence only")
   if not (isinstance(kl, Mapping) and isinstance(kl.get("how"), str) and kl["how"].strip()):
     raise NotIdentical("its evidence has no token-probability divergence (divergence: the original's, the copy's and the noise run's teacher-forced "
                        "rows, their shape and how they were taken): a lossy kernel is also judged on how far it moves the engine's token "
                        "probabilities, teacher-forced at the kernel's own shape, against the noise run's own")
   got = _forced(kl, doc, lossy, candidate, th)
-  k, dv = got["blocks"], got["kld"]
-  sk = got["dp"]
-  words = (f"divergence over {got['positions']} teacher-forced positions (depth {got['depth'][0]}-{got['depth'][1]}, appends of {got['stride']} tokens; "
-           f"{got['dropped']} cache misses dropped; reference outside a top list, counted 0, at {got['ref_outside_top'][0]} and {got['ref_outside_top'][1]}) in {k} blocks at {conf:.0%} one-sided, t {got['t']:.3f} at {k - 1} df "
-           f"(math/noninferior.divergence): mean KL from the original {dv['copy']:.4g} (SE {dv['copy_se']:.3g}), worse bound {dv['worse_bound']:.4g}, "
-           f"against the noise run's ({change}) {dv['noise']:.4g} + t {got['t_line']:.3f} SE {dv['noise_se']:.3g} = {dv['line']:.4g}; the reference "
-           f"token's probability change {sk['copy']:+.4g} (SE {sk['copy_se']:.3g}), its loss's worse bound {sk['worse_bound']:+.4g}, against the noise "
-           f"run's |{sk['noise']:+.4g}| + t SE {sk['noise_se']:.3g} = {sk['line']:.4g}")
+  words = divergence_words(got, conf, change(doc, th))
   if got["verdict"] != "pass":
-    raise NotIdentical(f"its token probabilities move beyond the engine's own noise ({'mean KL' if dv['verdict'] != 'pass' else 'skewed toward worse'}): {words}")
-  out["divergence"] = {"blocks": k, "positions": got["positions"], "depth": got["depth"], "stride": got["stride"], "kld": dv, "dp": sk, "verdict": "pass", "derived": words}
+    raise NotIdentical(f"its token probabilities move beyond the engine's own noise ({'mean KL' if got['kld']['verdict'] == 'fail' else 'skewed toward worse'}): {words}"
+                       if got["verdict"] == "fail" else f"its divergence is not shown within the engine's own noise ({got['verdict']}): {words}")
+  out["divergence"] = {"blocks": got["blocks"], "positions": got["positions"], "depth": got["depth"], "stride": got["stride"], "kld": got["kld"], "dp": got["dp"],
+                       "verdict": "pass", "derived": words}
   return out
 
 
@@ -270,24 +380,30 @@ def ceiling(doc:Mapping[str, Any], env:Mapping[str, Any], candidate:str | None =
   return float(m[env["mode"]])
 
 
-def declared(holder:Mapping[str, Any], folder:str | pathlib.Path, kernel:str | Iterable[str] | None = None, candidate:str | Mapping[str, Any] | None = None) -> dict[str, Any]:
+def declared(holder:Mapping[str, Any], folder:str | pathlib.Path, kernel:str | Iterable[str] | None = None, candidate:str | Mapping[str, Any] | None = None,
+             arm:bool = False) -> dict[str, Any]:
   """A holder's (a list entry, an arm's declaration file) identity: {identity: exact}, or {identity: lossy, lossy: the
   block, evidence_sha256, kernel_sha256: the kernel its evidence ran, ceiling, judged: each metric's judgment}. The
   evidence path is a name beside the holder's file (or an absolute path). kernel: the sha256 (or any of several) the
   evidence must name; None when the caller ties it itself (session-ab, against each arm run's files). Raises
   NotIdentical when the declaration cannot stand: an unknown identity, a lossy block on an exact holder, a malformed
   block, evidence missing, of another sha256 or of another kernel, a delta not the evidence's or not non-inferior, an
-  envelope over its measured ceiling."""
+  envelope over its measured ceiling. arm: the caller is session-ab (read_file), which alone admits scope arm (no envelope, no
+  window: module docstring, scope); any other caller refuses an arm's declaration."""
   kind = holder.get("identity", EXACT)
   if kind == EXACT:
     if "lossy" in holder:
       raise NotIdentical("a lossy block on an entry that is not declared identity: lossy")
+    if (holder.get("evidence") or {}).get("exact") is False:   # the author says its order changes the sums: never labelled bit-identical
+      raise NotIdentical("its evidence says exact: false (an order-changing render) and it declares no identity: lossy with its evidence")
     return {"identity": EXACT}
   if kind != LOSSY:
     raise NotIdentical(f"identity {kind!r}: it is {EXACT} (the default) or {LOSSY}")
   if why := malformed(holder.get("lossy")):
     raise NotIdentical(f"declared lossy without evidence: {why}")
   lz = holder["lossy"]
+  if lz.get("scope") == "arm" and not arm:
+    raise NotIdentical("declared lossy as a session arm (scope arm): only session-ab's --lossy file admits that; a kernel is held to its window and device read")
   ev = lz["evidence"]
   path = pathlib.Path(ev["path"]) if pathlib.Path(ev["path"]).is_absolute() else pathlib.Path(folder) / ev["path"]
   if not path.is_file():
@@ -307,7 +423,7 @@ def declared(holder:Mapping[str, Any], folder:str | pathlib.Path, kernel:str | I
     raise NotIdentical(f"declared lossy with another kernel's evidence: {path} ran {ks[:12]}, not this kernel's "
                        f"{kernel[:12] if isinstance(kernel, str) else ', '.join(k[:12] for k in kernel)}")
   try:
-    top = ceiling(doc, lz["envelope"], candidate if candidate is None or isinstance(candidate, str) else candidate.get("candidate_hash"))
+    top = None if lz.get("scope") == "arm" else ceiling(doc, lz["envelope"], candidate if candidate is None or isinstance(candidate, str) else candidate.get("candidate_hash"))
     judgment = judged(doc, lz, candidate)   # after the envelope: the divergence's window is held to the one it was measured on
   except NotIdentical as e:
     raise NotIdentical(f"declared lossy, refused on its evidence: {e}") from e
@@ -354,7 +470,9 @@ def device(read:Mapping[str, Any], decl:Mapping[str, Any] | None) -> str | None:
       return (f"the kernel's results on the device are not the engine's own bit for bit ({bad}: 4-byte words that differ), and its entry is not "
               "declared identity: lossy with evidence: nothing is timed, installed or realized")
     return None
-  env = decl["lossy"]["envelope"]
+  env = decl["lossy"].get("envelope")
+  if env is None:   # scope arm: no device read is ever within it
+    return "its declaration is a session arm's (scope arm: no envelope): no device result is admitted on it, only bit-for-bit ones"
   worst_ = (read.get("worst") or {}).get(env["mode"]) or {}
   if not worst_ or not all(_num(w) and w <= env["tolerance"] for w in worst_.values()):
     return f"the kernel's results stray beyond its declared lossy envelope ({worst_ or 'no read'} against {env['mode']} {env['tolerance']:g}): nothing is timed"
@@ -369,22 +487,24 @@ def label(decl:Mapping[str, Any] | None) -> str:
   q = "; ".join(f"{r['metric']} {r['delta']:+.4g} [{r['lo']:+.4g}, {r['hi']:+.4g}] at {r['level']:.0%} over {r['n']}"
                 + (f" (non-inferior: worse bound {j[r['metric']]['worse_bound']:+.4g} within a margin of {j[r['metric']]['margin']:.4g}, the engine's noise pair)"
                    if r["metric"] in j else "") for r in lz["quality"])
-  e, dv = lz["envelope"], j.get("divergence")
+  e, dv = lz.get("envelope"), j.get("divergence")
   if dv:
     q += f"; mean KL {dv['kld']['copy']:.3g} against the noise run's line {dv['kld']['line']:.3g} over {dv['positions']} positions"
-  return (f"identity LOSSY (declared): quality {q}; envelope {e['mode']} {e['tolerance']:g} ({e['derived']}; measured ceiling {decl.get('ceiling', float('nan')):g}); "
+  env = (f"envelope {e['mode']} {e['tolerance']:g} ({e['derived']}; measured ceiling {decl.get('ceiling', float('nan')):g})" if e
+         else "scope arm (a session arm: no device read, no envelope; its run tie is session-ab's)")
+  return (f"identity LOSSY (declared): quality {q}; {env}; "
           f"evidence {lz['evidence']['path']} sha256 {lz['evidence']['sha256'][:12]} of kernel {str(decl.get('kernel_sha256'))[:12]}")
 
 
 def read_file(path:str | pathlib.Path) -> dict[str, Any]:
-  """A declaration file (session-ab --lossy): {identity: lossy, lossy: {...}} as a list entry holds them, judged here;
-  its kernel tie is the caller's (session-ab: kernel_sha256 against each arm run's build and files)."""
+  """A declaration file (session-ab --lossy): {identity: lossy, lossy: {...}} as a list entry holds them, or an arm's
+  (scope arm), judged here; its kernel tie is the caller's (session-ab: kernel_sha256 against each arm run's build and files)."""
   p = pathlib.Path(path).expanduser()
   doc = json.loads(p.read_text())
   if not isinstance(doc, Mapping) or doc.get("identity") != LOSSY:
     raise NotIdentical(f"{p} is not a lossy declaration (identity: lossy and its lossy block)")
-  return {**declared(doc, p.parent), "file": str(p.absolute()), "file_sha256": sha256_file(p)}
+  return {**declared(doc, p.parent, arm=True), "file": str(p.absolute()), "file_sha256": sha256_file(p)}
 
 
-__all__ = ["ARMS", "EVIDENCE", "EXACT", "LOSSY", "MODES", "QUALITY", "NotIdentical", "ceiling", "declared", "device", "judged", "label", "malformed",
-           "read", "read_file", "worst"]
+__all__ = ["ARMS", "EVIDENCE", "EXACT", "LOSSY", "MODES", "QUALITY", "RULING", "SCOPES", "NotIdentical", "ceiling", "change", "declared", "device", "divergence_words", "summary_words",
+           "forced", "judged", "label", "malformed", "quality", "read", "read_file", "ruling", "stated", "worst"]

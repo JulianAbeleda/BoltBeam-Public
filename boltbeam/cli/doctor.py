@@ -1,11 +1,14 @@
 """`boltbeam doctor`: what this machine has for BoltBeam, one row each, and the one thing to do for each gap.
 
-It is a report, so it exits 0 either way. It probes nothing of its own: the GPU is read the way autoscan reads it
+It is a report, so it exits 0 either way. Besides the compiler row below it probes nothing of its own: the GPU is read the way autoscan reads it
 (target/hardware.hardware_profile, once), the engines are looked for by the engine scan and listed the way
 Setup lists them (collectors/engine_scan, collectors/providers.available), the capture tool by the vendor table
 (collectors/vendor_capture.plan), the GPU's health and counters by the vendor table too (target/vendors.py), each
 Triton engine's Python.h (engine_common.missing_headers), the tinygrad fork by tinygrad_fork.readiness, and the Go
-toolchain and the screen binary by cli/tui. --json prints the same rows as one object for an agent.
+toolchain and the screen binary by cli/tui. --json prints the same rows as one object for an agent. The compiler row
+runs nvcc --version, reads cicc's version from inside the binary and the GPU's architecture from nvidia-smi, and judges
+them by data/compilers.json (target/compilers.py); the build check row says what the engine's own operator test gave on
+its newest build (workflow/build_check); --check runs that test now, on the GPU (the one GPU job doctor runs).
 
     row      found / not found / n/a, a detail, and for a gap the fix: one command or one env var
     gap      a row that says not found; n/a rows (an engine that never runs on this GPU type) are not gaps
@@ -22,7 +25,10 @@ the GPU (about a second on the GPU) and prints the same rows.
 from __future__ import annotations
 
 import json
+import os
+import pathlib
 import platform
+import subprocess
 import sys
 from typing import Any
 
@@ -168,12 +174,141 @@ def _counters(target) -> dict[str, Any]:
              "so its matrix kernels are readable")
 
 
+def _compiler(target) -> dict[str, Any]:
+  """The vendor's compiler, each part read from its file, judged by data/compilers.json (target/compilers.py), with the
+  driver and the GPU architecture a build is made for."""
+  from boltbeam.collectors import toolchain
+  from boltbeam.target import compilers
+  from boltbeam.workflow import engine_update
+  v = _vendor(target)
+  got = compilers.judge(v)
+  if got is None:
+    return row("GPU compiler", None, "no compiler row for this GPU's vendor (data/compilers.json)")
+  if got["state"] == "absent":
+    return row(got["label"], False, f"{got['why']}: BoltBeam cannot build an engine here", got["fix"])
+  try:
+    arch = engine_update._arch(v) or "unread"
+  except (RuntimeError, OSError, subprocess.SubprocessError):
+    arch = "unread"
+  path = next(iter(got["parts"].values()))["path"]
+  from boltbeam.collectors import engine_builds as eb
+  lack = "; ".join(f"{e}: {why}" for e, r in eb.rows().items() if (why := engine_update.missing_headers(r.get("install") or {}, v, got)))
+  return row(got["label"], got["state"] != "bad" and not lack, f"{compilers.words(got['parts'])} ({path}); driver "
+             f"{toolchain.driver_version(v.vendor) or 'unread'}; GPU arch {arch}: {got['why']}" + (f"; cannot build {lack}" if lack else ""),
+             lack or got["fix"])
+
+
+def _build_checks(target, folder:str | None = None, model:str | None = None, run:bool = False) -> list[dict[str, Any]]:
+  """Per engine with a check (data/compilers.json checks), what its own operator test gave on its newest build
+  (workflow/build_check): run now (run), else what the build's record kept."""
+  from boltbeam.collectors import engine_builds as eb
+  from boltbeam.target import compilers
+  from boltbeam.workflow import build_check
+  if target is None:
+    return [row("build check", None, "not checked: no chip profile")]
+  out, state = [], eb.load()
+  for engine in compilers.table()["checks"]:
+    cur = eb.entry(state, engine).get("current") or {}
+    where = folder or _selected_folder(engine) or cur.get("folder")  # the selected build, as tune and the pipeline select it
+    real = os.path.realpath(where or "")
+    build = next((b for b in eb._records(state, engine) if b.get("folder") and os.path.realpath(b["folder"]) == real), None) or {}
+    if run and where:
+      try:
+        names = build_check.model_formats(model) if model else None
+      except (ValueError, OSError) as exc:  # formats.UnknownFormat is a ValueError
+        out.append(row(f"{engine} build check", False, f"{model} could not be read: {exc}", "pass a GGUF model file"))
+        continue
+      res = build_check.run(engine, where, _vendor(target).ggml_backend if _vendor(target) else None, names)
+    elif not (res := build.get("build_check")):
+      out.append(row(f"{engine} build check", None, f"not checked on {where or 'any build'}: BoltBeam runs it on the builds "
+                     "it makes; `boltbeam doctor --check [--model <gguf>]` runs it on this one now"))
+      continue
+    out.append({**row(f"{engine} build check", None if res["state"] == "not checked" else res["state"] == "pass",
+                      f"{where}: {build_check.words(res)}",
+                      "build it again with a compiler the compiler row calls reference or valid" if res["state"] == "fail" else None), "check": res})
+  return out
+
+
+def _selected_folder(engine:str) -> str | None:
+  """The selected build's folder (engine_builds.selected): its record's, else the folder above its build/; None when
+  none is selected or the selectors disagree (the build row says why)."""
+  from boltbeam.collectors import engine_builds as eb
+  try:
+    sel = eb.selected(engine)
+  except eb.NotSelected:
+    return None
+  if not sel.get("root"):
+    return None
+  root = pathlib.Path(sel["root"])
+  rec = next((b for b in eb._records(eb.load(), engine) if (b.get("key") or b.get("version")) == sel["name"] and b.get("folder")), None)
+  return rec["folder"] if rec else str(root.parent if root.name == "build" else root)
+
+
+def _build_rows() -> list[dict[str, Any]]:
+  """Per engine with a select row: the build line every command prints (a refusal is a gap), and each registered or
+  selected build whose own library search path (RUNPATH) leaves its build folder (a warning)."""
+  from boltbeam.collectors import engine_builds as eb
+  out = []
+  for engine in eb.rows():
+    if eb.select_row(engine) is None:
+      continue
+    try:
+      sel = eb.selected(engine)
+    except eb.NotSelected as exc:
+      out.append(row(f"{engine} build", False, str(exc), "name one build: --build, or unset the variables that disagree"))
+      continue
+    cur = sel.get("current") or {}
+    out.append(row(f"{engine} build", None if sel["how"] == "none" else True, eb.line(sel),
+                   "a mods series that is retired: pass --build or set the engine's variables to the build you use" if cur.get("retired") else None))
+    roots = [str(b) for r in eb._records(eb.load(), engine) if (b := eb._record_bin(eb.select_row(engine), r)) is not None]
+    for text in eb.runpath_leaks(engine, [*roots, *([sel["bin"]] if sel.get("bin") else [])]):
+      out.append(row(f"{engine} library path", None, text, "start it with its own folder first in the library path (BoltBeam's launches do)"))
+  return out
+
+
+def _exact(target, folder:str | None = None, server_argv:str | None = None) -> list[dict[str, Any]]:
+  """Our kernels and switches against the same build with only gated ones on (workflow/build_check.exact), per engine with a check:
+  run now (server_argv given, its result kept on the build's record), else what the record kept."""
+  from boltbeam.collectors import engine_builds as eb
+  from boltbeam.target import compilers
+  from boltbeam.workflow import build_check
+  if target is None:
+    return []
+  out, real = [], lambda p: os.path.realpath(p or "")  # noqa: E731
+  for engine, row_ in compilers.table()["checks"].items():
+    if "exact" not in row_:
+      continue
+    want = folder or _selected_folder(engine)  # the selected build, as tune and the pipeline select it
+    build = next((b for b in reversed(eb.entry(eb.load(), engine).get("modded") or []) if want and real(b.get("folder")) == real(want)), None)
+    if build is None:
+      if server_argv or folder:
+        out.append(row(f"{engine} exactness", None, f"not checked: no mods build{' at ' + folder if folder else ''}"))
+      continue  # no mods build: nothing of ours to check
+    if server_argv:
+      res = build_check.exact(engine, build, server_argv, pathlib.Path(build["folder"]) / "exact-check", say=lambda line: print(line, file=sys.stderr))
+      state = eb.load()  # read again: the check takes minutes and another writer may have saved
+      if keep := next((b for b in eb.entry(state, engine).get("modded") or [] if real(b.get("folder")) == real(build["folder"])), None):
+        keep["exact_check"] = res
+        eb.save(state)
+    elif not (res := build.get("exact_check")):
+      out.append(row(f"{engine} exactness", None, f"not checked on {build['folder']}: `boltbeam doctor --exact '<your server line>'` "
+                     "runs our switches and kernels on and off on this build (two server starts, BoltBeam's public prompts, on the GPU)"))
+      continue
+    out.append(row(f"{engine} exactness", None if res["state"] == "not checked" else res["state"] == "pass", f"{build['folder']}: {res['state']}: {res['why']}",
+                   {"fail": "do not use this build's mods: they change the replies here; tell BoltBeam's owner",
+                    "schedule differs": "a varied switch changes the drafts: it is not identical on this line; tell BoltBeam's owner"}.get(res["state"])))
+  return out
+
+
 def _kernel_source(target) -> dict[str, Any]:
   """The engine's kernel source the generic (kernel timer) measurement compiles: engine_kernels decides."""
   from boltbeam.collectors import engine_kernels, llama_bench_decode as lb
   if target is None:
     return row("kernel source", None, "not checked: no chip profile")
-  why = engine_kernels.available(lb.PROVIDER, target.backend, lb.find(lb.DEFAULT))
+  try:
+    why = engine_kernels.available(lb.PROVIDER, target.backend, lb.find(lb.DEFAULT))
+  except ValueError as exc:  # engine_builds.NotSelected: the build row says it too
+    why = str(exc)
   return row("kernel source", why is None, "llama.cpp's shipped kernels can be timed alone here" if why is None else why,
              None if why is None else "the sentence above names the env var; the engine scan also looks in the usual places")
 
@@ -274,16 +409,17 @@ def _host(gpu:dict[str, Any], *, measure:bool = False, remeasure:bool = False, f
   return out
 
 
-def report(root=None) -> dict[str, Any]:
-  """Every row with its group, then the count of gaps. One GPU read, one engine scan, nothing measured."""
+def report(root=None, *, folder:str | None = None, model:str | None = None, check:bool = False, server_argv:str | None = None) -> dict[str, Any]:
+  """Every row with its group, then the count of gaps. One GPU read, one engine scan; check / server_argv run the build's
+  checks on the GPU (--check, --exact), else nothing is measured."""
   scanned = engine_scan.scan_and_save()
   gpu = hardware.hardware_profile()["gpu"]
   target = reg.TARGETS.get(gpu.get("target_id") or "")
   engines = _engines(target, scanned, root)
   if not any(r["found"] for r in engines):  # no engine at all: every engine gap stops the run
     engines = [{**r, "blocks": r["found"] is False} for r in engines]
-  grouped = (("boltbeam", [_python()]), ("gpu", [*_gpu(gpu), _health(target)]), ("engines", [*engines, *_headers(target)]),
-             ("tools", [_kernel_source(target), _capture(target)]), ("gpu", [_counters(target)]), ("host", _host(gpu)),
+  grouped = (("boltbeam", [_python()]), ("gpu", [*_gpu(gpu), _health(target)]), ("engines", [*engines, *_build_rows(), *_headers(target)]),
+             ("tools", [_compiler(target), *_build_checks(target, folder, model, check), *_exact(target, folder, server_argv), _kernel_source(target), _capture(target)]), ("gpu", [_counters(target)]), ("host", _host(gpu)),
              ("boltbeam", _screen(tui.facts())))
   rows = [{**r, "group": group} for group, some in grouped for r in some]
   gaps = sum(1 for r in rows if r["found"] is False)
@@ -304,7 +440,7 @@ def render(rep:dict[str, Any]) -> str:
 
 
 def cmd_doctor(args) -> int:
-  rep = report()
+  rep = report(folder=args.build, model=args.model, check=args.check, server_argv=args.exact)
   sys.stdout.write(json.dumps(rep, indent=2) + "\n" if args.json else render(rep))
   return 0
 
@@ -325,4 +461,10 @@ def register(sub) -> None:
   h.set_defaults(fn=cmd_host)
   p = sub.add_parser("doctor", help="what this machine has for BoltBeam, and the one thing to do for each gap (a report: exit 0)")
   p.add_argument("--json", action="store_true", help="the same rows as one JSON object")
+  p.add_argument("--check", action="store_true", help="run the engine's own operator test on its newest build now (on the GPU)")
+  p.add_argument("--build", default=None, help="with --check or --exact: the build folder (default: the selected build, as its build row says)")
+  p.add_argument("--model", default=None, help="with --check: a GGUF model; only its quantized formats are checked (default: every quantized format)")
+  p.add_argument("--exact", default=None, metavar="SERVER_LINE", help="run our switches and kernel list on and off on the newest mods build "
+                 "(or --build) with this llama-server line, BoltBeam's public prompts, and say whether the replies and drafts are equal (two server "
+                 "starts; only identical switches are varied, gated ones and their run dependencies held in both, each named)")
   p.set_defaults(fn=cmd_doctor)

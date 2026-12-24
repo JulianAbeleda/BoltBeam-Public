@@ -1,0 +1,60 @@
+{
+  "schema": "boltbeam.compilers.v1",
+  "note": "The GPU compilers an engine build is made with, and what is known of them (target/compilers.py; doctor's compiler row, engine_update's build step). parts: what each toolkit's compiler is made of, each read from the file the build runs (tool: the toolkit tool BoltBeam builds with; rel: a file beside it; read argv: its --version line; read banner: the version string inside the binary). known: a part's version and its class (classes): bad (a build with it is refused, said with why and the fix), reference or valid (evidence; machines: where). A version not listed is unknown: the build runs the engine's own check (checks) and its result decides. cmake: flags that pin the build to the judged tool ({path}). checks: per engine, the engine's own operator test run on the built binaries for the model's formats (workflow/build_check.py): target, path in the build folder, argv ({backend} from backend by the vendor's ggml_backend, {ops}, {types}: the formats' ggml_type_name in data/formats.json joined by |), one case line's pattern (groups: op, type, result) and the result words. A backend not in backend is not checked, said so.",
+  "classes": {
+    "reference": "reference: same text as the reference build",
+    "valid": "valid: passes the checks; text differs from the reference build",
+    "bad": "bad: refused",
+    "unverified": "unverified: not in the known list (data/compilers.json); a build runs the engine's own check, and `boltbeam doctor --exact` checks our kernels and identical switches against this build with only its gated switches on"
+  },
+  "classes_why": "owner 11-23 (doctor-cuda-20261123): a compiler other than the reference build's is acceptable when, on that build, (a) the engine's own check passes for the model's formats, (b) our kernels and switches on give the same replies as the same build with them off, and (c) text quality is not worse than the reference build's (loops and reply lengths on the public prompts); valid rows name that evidence",
+  "toolkits": {
+    "cuda": {
+      "label": "CUDA compiler",
+      "parts": [
+        {"part": "nvcc", "tool": "nvcc", "read": "argv", "argv": ["--version"], "pattern": "V(\\d+\\.\\d+\\.\\d+)"},
+        {"part": "cicc", "tool": "nvcc", "rel": "../nvvm/bin/cicc", "read": "banner", "pattern": "Cuda compilation tools, release [0-9.]+, V(\\d+\\.\\d+\\.\\d+)",
+         "why": "cicc (package libnvvm) writes the PTX and is versioned apart from nvcc: a box with nvcc 13.2.86 kept cicc 13.2.78 and still built wrong code (boltbeam-runs/other-5090s-20261122, arms N and Z86)"}
+      ],
+      "fix": "update the CUDA toolkit to {good} or newer (its compiler packages, cicc's libnvvm included), then build again",
+      "fix_unknown": "update the CUDA toolkit to a version listed reference or valid, then build again",
+      "fix_absent": "install the CUDA toolkit (nvcc on PATH, or CUDA_HOME set): BoltBeam builds an engine with it",
+      "cmake": ["-DCMAKE_CUDA_COMPILER={path}"],
+      "cmake_why": "cmake takes the compiler from its cache, then CUDACXX, then PATH: naming the judged nvcc makes the build use the compiler the verdict is about",
+      "known": [
+        {"part": "cicc", "version": "13.2.78", "verdict": "bad",
+         "why": "it drops an `& 0xFF` in llama.cpp's own IQ1_S / IQ2_S / IQ3_S dot products (mmvq.cu, mmq iq*_s), so those formats compute wrong: stock llama.cpp b12521's test-backend-ops fails 142 MUL_MAT and 26 MUL_MAT_ID cases, all iq1_s / iq2_s / iq3_s, and replies differ from a 13.2.86 build",
+         "evidence": "boltbeam-runs/other-5090s-20261122 (arms Z, Z86, T; RTX 5090, driver 595.99.02, 2026-11-22)"},
+        {"part": "cicc", "version": "13.2.86", "verdict": "reference",
+         "why": "stock llama.cpp b12521's test-backend-ops: 0 failing MUL_MAT / MUL_MAT_ID cases (2,690 and 1,062 OK); a mods build's replies equal the home build's 20/20",
+         "evidence": "boltbeam-runs/other-5090s-20261122 (arms ZP, P)",
+         "machines": [{"gpu": "RTX 5090 (sm_120)", "driver": "595.99.02", "nvcc": "13.2.86", "cicc": "13.2.86", "where": "rented box, 2026-11-22"},
+                      {"gpu": "RTX 5090 (sm_120)", "driver": "620.73.04", "nvcc": "13.2.86", "cicc": "13.2.86", "where": "rented box (Vast machine 44653), 2026-11-23",
+                       "mods": "8d84ee7", "boltbeam": "f5601d55",
+                       "result": "build check pass (23 formats, TQ1_0/TQ2_0 not supported); 24/24 public LiveCodeBench replies (greedy, shipped server line, 11/11 kernel entries loaded) equal to the home build's (driver 595.99.02, the same compiler)",
+                       "evidence": "boltbeam-runs/doctor-cuda-20261123 (arm P86)"}]},
+        {"part": "cicc", "version": "13.5.37", "verdict": "valid",
+         "why": "(a) the engine's own check passes: test-backend-ops 23 formats ok, TQ1_0/TQ2_0 not supported, three builds; (b) our switches and 11-entry kernel list on give the same replies as the same build with them off: 24/24 on two pairs (line Z, cap 1024), and doctor --exact 15/15; (c) quality not worse than the reference build by the paired per-prompt bound: loops 0 vs 0, replies at the 4096 cap 16 vs 15, length +144 tokens per prompt (SE 104), +11 on line Z (SE 25.5): no resolved difference",
+         "limits": "24 public LiveCodeBench prompts only; the check cannot exclude a length difference up to +316 tokens per prompt (one-sided 95% upper bound); the text differs from the reference build (0/24 replies equal, from prompt 1); the cause is the engine's stock code built by this compiler: on one machine (Ryzen 7 5800X, line Z with every switch and kernel off) the 13.5.37 build differs from the 13.2.86 build 0/24, while ours on = off on every machine; a home 13.5.37 build gives the rented box's shipped-line text 24/24 (all-GPU line); a line with experts on the CPU (-ncmoe) also depends on the CPU (GGML_NATIVE: AVX-512 vs AVX2 gave 0/24 under one compiler)",
+         "evidence": "boltbeam-runs/doctor-cuda-20261123 (box 1 arms 13.5, R2; box 2 natural ON/OFF, OFFZ/ONZ, doctor --exact); boltbeam-runs/upgrade-20261124 (home 13.5.37 build)",
+         "machines": [{"gpu": "RTX 5090 (sm_120)", "driver": "620.73.04", "nvcc": "13.5.37", "cicc": "13.5.37", "where": "rented boxes (Vast machines 44653, 44652), 2026-11-23/24",
+                       "mods": "8d84ee7", "boltbeam": "a916c7c6 (build), 2f939574 (doctor --exact)"}]}
+      ]
+    }
+  },
+  "checks": {
+    "llama.cpp": {
+      "target": "test-backend-ops",
+      "path": "build/bin/test-backend-ops",
+      "ops": ["MUL_MAT", "MUL_MAT_ID"],
+      "argv": ["-b", "{backend}", "-o", "{ops}", "-p", "type_a=({types}),"],
+      "backend": {"cuda": "CUDA0"},
+      "case": "\\b(?P<op>[A-Z_]+)\\(type_a=(?P<type>\\w+),[^\\n]*\\):\\s*(?P<result>OK|FAIL|not supported)",
+      "results": {"OK": "ok", "FAIL": "fail", "not supported": "skip"},
+      "timeout_s": 900,
+      "exact": {"server": "build/bin/llama-server", "switches": "^(LLAMA|GGML)_", "keep": "^LLAMA_ARG_", "reply_tokens": 512,
+                "why": "doctor --exact: the user's server line on this build with our switches and kernel list on (the line's own plus the build's run_env) against the same line with every identical switch removed (OFF: the build's path with only gated mods on; each (switch, value) classed by the mods index resolve reads; a gated switch and its depends_on.run switches stay in both arms, so do the server's own settings (keep) and every argument, the draft too; a switch with no class there, or one exported in the shell, is refused), BoltBeam's public prompts (data/mtp_prompts.json), session-ab --count-only; equal replies and equal drafts (drafted, accepted) on every turn = our code is exact on this build; equal replies from other drafts = schedule differs, never a pass"},
+      "why": "llama.cpp's own operator test compares each backend op with the CPU backend: the same binaries the build made, no recorded text needed; the matrix products are where a quantized format's dot product runs (a 13.2.78 build fails there and passes everywhere else)"
+    }
+  }
+}

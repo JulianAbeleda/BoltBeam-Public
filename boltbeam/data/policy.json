@@ -2,6 +2,7 @@
   "schema": "boltbeam.policy.v1",
   "note": "Stated choices, one table (docs/coding-principles.md: centralize; prefer data over code). Read only through core.policy.value. A noise tolerance is never here: it is a measured uncertainty (targets.uncertainty) or not checked.",
   "policy": {
+    "step_gate_z": {"value": 1.96, "reason": "session-map --compare --step-gate: a kernel list loses in the step when its mean verify-pass (prefill: turn) wall ms exceeds the base arm's by more than this many standard errors of the difference (two-sided 95%, paired by pass when both ran the same widths in order): the noise is within this one trace pair only (a run-level offset is not in it), so a verdict also needs the delta past equal_speed_pct of the base unit"},
     "equal_speed_pct": {"value": 1.0, "reason": "a whole-workload change within this many percent counts as equal speed: not a win and not a regression"},
     "tier_a_min_pct": {"value": 5.0, "reason": "a gain of at least this many percent is a broad win, promotable by default when the guardrails pass"},
     "tier_b_min_pct": {"value": 2.0, "reason": "a gain of at least this many percent is a residual win, promotable with clean rollback and no protected regression"},

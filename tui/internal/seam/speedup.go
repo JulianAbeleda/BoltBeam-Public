@@ -64,9 +64,7 @@ type SpeedVerify struct {
 
 // SpeedOffer asks whether Speed up applies to the model; it reads the checkpoint's files and nothing else.
 func (c Client) SpeedOffer(model string) (*SpeedOffer, error) {
-	var o SpeedOffer
-	_, _, err := c.decode(&o, nil, "boltbeam.workflow.screen", "speedup-offer", model)
-	return &o, err
+	return readValue[SpeedOffer](c, "boltbeam.workflow.screen", "speedup-offer", model)
 }
 
 // SpeedArgv is the Speed up job for one part: the copy is written beside the model, checked, and its speed measured (one GPU).
@@ -79,16 +77,12 @@ func (c Client) SpeedArgv(model, part string) []string {
 
 // SpeedPlain words a finished job's log.
 func (c Client) SpeedPlain(log string) (*SpeedPlain, error) {
-	var p SpeedPlain
-	_, _, err := c.decode(&p, nil, "boltbeam.workflow.screen", "speedup-plain", log)
-	return &p, err
+	return readValue[SpeedPlain](c, "boltbeam.workflow.screen", "speedup-plain", log)
 }
 
 // SpeedVerify checks a copy against its record: files, the answer check's text, the engine and the GPU.
 func (c Client) SpeedVerify(copy string) (*SpeedVerify, error) {
-	var v SpeedVerify
-	_, _, err := c.decode(&v, nil, "boltbeam.workflow.screen", "speedup-verify", copy)
-	return &v, err
+	return readValue[SpeedVerify](c, "boltbeam.workflow.screen", "speedup-verify", copy)
 }
 
 // argv is the demo's command for a job the screen starts, or nil outside a demo or when the demo names none.

@@ -144,7 +144,7 @@ def measurement_options(provider:str, backend:str) -> dict[str, Any]:
     in_model, generic = None, f"{GENERIC_NEEDS}: arkey generates its kernels at run time"
   else:
     in_model = None if p["tool"] else (row.capture.in_model_needs if row else f"in-model needs a capture tool: {p['reason']}")
-    why = engine_kernels.available(provider, backend, llama_bench_decode.find(llama_bench_decode.DEFAULT))
+    why = _isolated(provider, backend)
     generic = None if why is None else f"{GENERIC_NEEDS}: {why}"
   reasons = {"in_model": in_model, "generic": generic}
   default = "in_model" if in_model is None else "generic" if generic is None else None
@@ -182,12 +182,23 @@ def capture_method(provider:str, backend:str, measurement:str = "auto") -> dict[
     if backend in arkey_role_time.CAPTURED_BACKENDS and p["tool"]:
       return {"method": p["method"], "reason": None, "cross_check": None}
     return {"method": arkey_role_time.OWN_TIMING, "reason": arkey_role_time.own_timing_reason(backend), "cross_check": None}
-  isolated = engine_kernels.available(provider, backend, llama_bench_decode.find(llama_bench_decode.DEFAULT))
+  isolated = _isolated(provider, backend)
   if p["tool"] is None:
     if isolated is None:
       return {"method": engine_kernels.METHOD, "reason": None, "cross_check": None}
     return {"method": None, "reason": f"{isolated}; and {p['reason']}", "cross_check": None}
   return {"method": p["method"], "reason": None, "cross_check": engine_kernels.METHOD if isolated is None else None}
+
+
+def _isolated(provider:str, backend:str) -> str | None:
+  """Why the engine's kernels cannot be timed alone here (engine_kernels.available): llama.cpp's on the selected build;
+  a refused selection (engine_builds.NotSelected) is the reason, said, not raised."""
+  try:
+    bench = llama_bench_decode.find(llama_bench_decode.DEFAULT) if provider == llama_bench_decode.PROVIDER else None
+  except ValueError as exc:
+    return str(exc)
+  from boltbeam.collectors import engine_kernels
+  return engine_kernels.available(provider, backend, bench)
 
 
 def _why(name:str, target, tinygrad_root:pathlib.Path | None, *, cached:bool = False) -> str | None:
@@ -525,7 +536,7 @@ def role_time(run:pathlib.Path, provider:str, *, root:pathlib.Path | None = None
     except attribution.UnnamedCapture as exc:
       # the capture holds the token but names no kernel: the engine's kernels timed alone split it instead, when this
       # engine ships them here; the run then says it fell back, and why, from what the capture saw
-      if engine_kernels.available(provider, target.backend, llama_bench_decode.find(llama_bench_decode.DEFAULT)) is not None:
+      if _isolated(provider, target.backend) is not None:
         raise
       trace = engine_kernels.collect(run, provider, say=say, step=step)
       if exc.token:  # the capture's whole token still stands: the tie-out qualifies it against the untraced step

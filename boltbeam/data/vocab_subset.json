@@ -1,0 +1,9 @@
+{
+ "schema": "boltbeam.vocab_subset_adapters.v1",
+ "about": "How `boltbeam derive vocab-subset` reads a model's vocabulary, tokenizes text and writes the id list a draft head reads, per engine (workflow/vocab_subset.py). adapter: the module (vocab, always, tokenizer, render, write_ids); switch: the engine's run switch that takes the id file; label: the switch's output class (quality-gated: the draft's proposals change, the target's verify does not).",
+ "engines": {
+  "llama.cpp": {"adapter": "boltbeam.adapters.vocab_subset_llama_cpp",
+                "switch": "LLAMA_DRAFT_VOCAB_SUBSET=path (arkey_ie_mods llama.cpp b12681 state module, draft-vocab-subset; off = stock)",
+                "label": "quality-gated"}
+ }
+}

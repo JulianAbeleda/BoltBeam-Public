@@ -13,10 +13,13 @@ from __future__ import annotations
 
 import json
 import math
-import re
 import pathlib
 
 from boltbeam.core.canonical import canonical_json as _canonical_json, sha256_hex as _sha256_hex
+from boltbeam.search._candidate_schema import (
+  SHA256_RE as _SHA256_RE, strict_keys as _strict_keys, positive_int as _positive_int, nonempty_str as _nonempty_str,
+  validate_provenance, validate_target_identity,
+)
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Callable
@@ -132,24 +135,6 @@ FULL_KERNEL_CANDIDATE_SCHEMA_VERSIONS = frozenset((FULL_KERNEL_CANDIDATE_SCHEMA_
                                                    FULL_KERNEL_CANDIDATE_V2_SCHEMA_VERSION,
                                                    FULL_KERNEL_CANDIDATE_V3_SCHEMA_VERSION))
 TargetCapabilityValidator = Callable[[dict[str, Any]], None]
-
-
-def _strict_keys(d:dict[str, Any], required:set[str], label:str) -> None:
-  if not isinstance(d, dict): raise ValueError(f"{label} must be an object")
-  missing, unknown = required - set(d), set(d) - required
-  if missing: raise ValueError(f"{label} missing fields {sorted(missing)}")
-  if unknown: raise ValueError(f"{label} has unknown fields {sorted(unknown)}")
-
-
-def _positive_int(value:Any, label:str) -> int:
-  if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
-    raise ValueError(f"{label} must be a positive int, got {value!r}")
-  return value
-
-
-def _nonempty_str(value:Any, label:str) -> str:
-  if not isinstance(value, str) or not value: raise ValueError(f"{label} must be a non-empty string")
-  return value
 
 
 def _string_list(value:Any, label:str) -> list[str]:
@@ -310,29 +295,38 @@ def _validate_v1_candidate(p:dict[str, Any]) -> None:
     _positive_int(constraints["max_vgpr_per_thread"], "static_constraints.max_vgpr_per_thread")
     if not isinstance(constraints["allow_spill"], bool): raise ValueError("static_constraints.allow_spill must be bool")
 
-    applicability = p["applicability"]
-    _strict_keys(applicability, {"exact_shape", "profiles", "roles", "targets"}, "applicability")
-    if not isinstance(applicability["exact_shape"], bool): raise ValueError("applicability.exact_shape must be bool")
-    for key in ("profiles", "roles", "targets"): _string_list(applicability[key], f"applicability.{key}")
+    _validate_applicability(p["applicability"])
 
 
-def _validate_v2_candidate(p:dict[str, Any]) -> None:
-  root = {"schema_version", "workload", "schedule", "static_constraints", "correctness", "memory_budget",
-          "provenance", "applicability"}
-  _strict_keys(p, root, "full_kernel_candidate")
-  if p["schema_version"] != FULL_KERNEL_CANDIDATE_V2_SCHEMA_VERSION:
+def _validate_applicability(applicability, *, primitive=False):
+  _strict_keys(applicability, {"exact_shape", "profiles", "roles", "targets"}, "applicability")
+  if primitive:
+    if applicability["exact_shape"] is not True: raise ValueError("primitive plans require exact_shape=true")
+  elif not isinstance(applicability["exact_shape"], bool):
+    raise ValueError("applicability.exact_shape must be bool")
+  for key in ("profiles", "roles", "targets"): _string_list(applicability[key], f"applicability.{key}")
+
+
+def _candidate_workload(p, version, extra_fields=()):
+  _strict_keys(p, {"schema_version", "workload", "schedule", "static_constraints", "correctness", "memory_budget",
+                   "provenance", "applicability"}, "full_kernel_candidate")
+  if p["schema_version"] != version:
     raise ValueError(f"unsupported full-kernel candidate schema_version {p['schema_version']!r}")
-
   workload = p["workload"]
   _strict_keys(workload, {"profile", "model_sha256", "phase", "role", "operation", "shape", "operands",
-                          "accumulator_dtype", "target"}, "workload")
-  for field in ("profile", "phase", "role", "operation", "accumulator_dtype"):
+                          "target", *extra_fields}, "workload")
+  for field in ("profile", "phase", "role", "operation", *extra_fields):
     _nonempty_str(workload[field], f"workload.{field}")
   if not isinstance(workload["model_sha256"], str) or not _SHA256_RE.fullmatch(workload["model_sha256"]):
     raise ValueError("workload.model_sha256 must be a lowercase SHA-256 hex digest")
+  return workload
+
+
+def _validate_v2_candidate(p:dict[str, Any]) -> None:
+  workload = _candidate_workload(p, FULL_KERNEL_CANDIDATE_V2_SCHEMA_VERSION, ("accumulator_dtype",))
   _strict_keys(workload["shape"], {"m", "n", "k"}, "workload.shape")
   for dim in ("m", "n", "k"): _positive_int(workload["shape"][dim], f"workload.shape.{dim}")
-  _validate_target_identity(workload["target"])
+  validate_target_identity(workload["target"], "workload.target")
   _strict_keys(workload["operands"], {"a", "b", "c"}, "workload.operands")
   for name in ("a", "b", "c"):
     operand = workload["operands"][name]
@@ -375,39 +369,9 @@ def _validate_v2_candidate(p:dict[str, Any]) -> None:
   _nonempty_str(schedule["compute"]["family"], "schedule.compute.family")
   _nonempty_str(schedule["numerical_mode"], "schedule.numerical_mode")
 
-  constraints = p["static_constraints"]
-  _strict_keys(constraints, {"max_local_memory_bytes", "max_registers_per_thread", "spill_policy"}, "static_constraints")
-  for field in ("max_local_memory_bytes", "max_registers_per_thread"):
-    if constraints[field] is not None: _positive_int(constraints[field], f"static_constraints.{field}")
-  if constraints["spill_policy"] not in {"forbid", "allow", "unknown"}:
-    raise ValueError("static_constraints.spill_policy must be forbid, allow, or unknown")
-
-  correctness = p["correctness"]
-  _strict_keys(correctness, {"oracle", "atol", "rtol"}, "correctness")
-  _nonempty_str(correctness["oracle"], "correctness.oracle")
-  for field in ("atol", "rtol"):
-    value = correctness[field]
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
-      raise ValueError(f"correctness.{field} must be finite and non-negative")
-
-  memory = p["memory_budget"]
-  _strict_keys(memory, {"status", "bytes"}, "memory_budget")
-  if memory["status"] not in {"bounded", "unavailable"}: raise ValueError("memory_budget.status must be bounded or unavailable")
-  if memory["status"] == "unavailable" and memory["bytes"] is not None:
-    raise ValueError("unavailable memory budget must have null bytes")
-  if memory["status"] == "bounded": _positive_int(memory["bytes"], "memory_budget.bytes")
-
-  provenance = p["provenance"]
-  _strict_keys(provenance, {"generator_id", "generator_revision", "schema_revision"}, "provenance")
-  for field in ("generator_id", "generator_revision", "schema_revision"):
-    _nonempty_str(provenance[field], f"provenance.{field}")
-  if provenance["schema_revision"] != FULL_KERNEL_CANDIDATE_V2_SCHEMA_VERSION:
-    raise ValueError("provenance.schema_revision must match candidate schema_version")
-
-  applicability = p["applicability"]
-  _strict_keys(applicability, {"exact_shape", "profiles", "roles", "targets"}, "applicability")
-  if not isinstance(applicability["exact_shape"], bool): raise ValueError("applicability.exact_shape must be bool")
-  for key in ("profiles", "roles", "targets"): _string_list(applicability[key], f"applicability.{key}")
+  _validate_constraints(p["static_constraints"], ("max_local_memory_bytes", "max_registers_per_thread"),
+                        "must be forbid, allow, or unknown")
+  _validate_quality(p, FULL_KERNEL_CANDIDATE_V2_SCHEMA_VERSION)
 
 
 _PRIMITIVE_PLAN_OPS = frozenset({
@@ -419,17 +383,7 @@ _PRIMITIVE_PLAN_OPS = frozenset({
 
 def _validate_v3_candidate(p:dict[str, Any]) -> None:
   """Validate a backend-neutral primitive DAG without interpreting or executing it."""
-  root = {"schema_version", "workload", "schedule", "static_constraints", "correctness", "memory_budget",
-          "provenance", "applicability"}
-  _strict_keys(p, root, "full_kernel_candidate")
-  if p["schema_version"] != FULL_KERNEL_CANDIDATE_V3_SCHEMA_VERSION:
-    raise ValueError(f"unsupported full-kernel candidate schema_version {p['schema_version']!r}")
-
-  workload = p["workload"]
-  _strict_keys(workload, {"profile", "model_sha256", "phase", "role", "operation", "shape", "operands", "target"}, "workload")
-  for field in ("profile", "phase", "role", "operation"): _nonempty_str(workload[field], f"workload.{field}")
-  if not isinstance(workload["model_sha256"], str) or not _SHA256_RE.fullmatch(workload["model_sha256"]):
-    raise ValueError("workload.model_sha256 must be a lowercase SHA-256 hex digest")
+  workload = _candidate_workload(p, FULL_KERNEL_CANDIDATE_V3_SCHEMA_VERSION)
   if not isinstance(workload["shape"], dict) or not workload["shape"]:
     raise ValueError("workload.shape must be a non-empty named-axis object")
   for axis, extent in workload["shape"].items():
@@ -441,7 +395,7 @@ def _validate_v3_candidate(p:dict[str, Any]) -> None:
     _strict_keys(operand, {"direction", "dtype", "layout", "quantization"}, f"workload.operands.{name}")
     if operand["direction"] not in {"in", "out", "inout"}: raise ValueError(f"workload.operands.{name}.direction is invalid")
     for field in ("dtype", "layout", "quantization"): _nonempty_str(operand[field], f"workload.operands.{name}.{field}")
-  _validate_target_identity(workload["target"])
+  validate_target_identity(workload["target"], "workload.target")
 
   schedule = p["schedule"]
   _strict_keys(schedule, {"plan_kind", "launch", "axes", "nodes", "outputs", "parameters"}, "schedule")
@@ -480,44 +434,40 @@ def _validate_v3_candidate(p:dict[str, Any]) -> None:
     raise ValueError("schedule.outputs must reference generated values")
   if not isinstance(schedule["parameters"], dict): raise ValueError("schedule.parameters must be an object")
 
-  constraints = p["static_constraints"]
-  _strict_keys(constraints, {"max_workgroup_memory_bytes", "max_private_memory_bytes", "max_registers_per_thread", "spill_policy"}, "static_constraints")
-  for field in ("max_workgroup_memory_bytes", "max_private_memory_bytes", "max_registers_per_thread"):
+  _validate_constraints(p["static_constraints"], ("max_workgroup_memory_bytes", "max_private_memory_bytes", "max_registers_per_thread"),
+                        "is invalid")
+  _validate_quality(p, FULL_KERNEL_CANDIDATE_V3_SCHEMA_VERSION)
+
+
+def _validate_constraints(constraints, optional_sizes, spill_error):
+  _strict_keys(constraints, {*optional_sizes, "spill_policy"}, "static_constraints")
+  for field in optional_sizes:
     if constraints[field] is not None: _positive_int(constraints[field], f"static_constraints.{field}")
-  if constraints["spill_policy"] not in {"forbid", "allow", "unknown"}: raise ValueError("static_constraints.spill_policy is invalid")
+  if constraints["spill_policy"] not in {"forbid", "allow", "unknown"}:
+    raise ValueError(f"static_constraints.spill_policy {spill_error}")
+
+
+def _validate_quality(p, version):
+  primitive = version == FULL_KERNEL_CANDIDATE_V3_SCHEMA_VERSION
   correctness = p["correctness"]
-  _strict_keys(correctness, {"oracle", "atol", "rtol"}, "correctness"); _nonempty_str(correctness["oracle"], "correctness.oracle")
+  _strict_keys(correctness, {"oracle", "atol", "rtol"}, "correctness")
+  _nonempty_str(correctness["oracle"], "correctness.oracle")
   for field in ("atol", "rtol"):
     value = correctness[field]
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
       raise ValueError(f"correctness.{field} must be finite and non-negative")
+
   memory = p["memory_budget"]
   _strict_keys(memory, {"status", "bytes"}, "memory_budget")
-  if memory["status"] not in {"bounded", "unavailable"}: raise ValueError("memory_budget.status is invalid")
-  if memory["status"] == "bounded": _positive_int(memory["bytes"], "memory_budget.bytes")
-  elif memory["bytes"] is not None: raise ValueError("unavailable memory budget must have null bytes")
-  provenance = p["provenance"]
-  _strict_keys(provenance, {"generator_id", "generator_revision", "schema_revision"}, "provenance")
-  for field in provenance: _nonempty_str(provenance[field], f"provenance.{field}")
-  if provenance["schema_revision"] != FULL_KERNEL_CANDIDATE_V3_SCHEMA_VERSION:
-    raise ValueError("provenance.schema_revision must match candidate schema_version")
-  applicability = p["applicability"]
-  _strict_keys(applicability, {"exact_shape", "profiles", "roles", "targets"}, "applicability")
-  if applicability["exact_shape"] is not True: raise ValueError("primitive plans require exact_shape=true")
-  for key in ("profiles", "roles", "targets"): _string_list(applicability[key], f"applicability.{key}")
+  if memory["status"] not in {"bounded", "unavailable"}:
+    raise ValueError("memory_budget.status is invalid" if primitive else "memory_budget.status must be bounded or unavailable")
+  if memory["status"] == "bounded":
+    _positive_int(memory["bytes"], "memory_budget.bytes")
+  elif memory["bytes"] is not None:
+    raise ValueError("unavailable memory budget must have null bytes")
 
-
-def _validate_target_identity(target:Any) -> None:
-  _strict_keys(target, {"target_id", "backend", "arch", "subgroup_size", "resolved_target_hash"}, "workload.target")
-  _nonempty_str(target["target_id"], "workload.target.target_id")
-  _nonempty_str(target["backend"], "workload.target.backend")
-  _nonempty_str(target["arch"], "workload.target.arch")
-  _positive_int(target["subgroup_size"], "workload.target.subgroup_size")
-  if not isinstance(target["resolved_target_hash"], str) or not _SHA256_RE.fullmatch(target["resolved_target_hash"]):
-    raise ValueError("workload.target.resolved_target_hash must be a lowercase SHA-256 hex digest")
-
-
-_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+  validate_provenance(p["provenance"], version, document_order=primitive)
+  _validate_applicability(p["applicability"], primitive=primitive)
 
 
 def _validate_transform_arg(value:Any, label:str) -> None:

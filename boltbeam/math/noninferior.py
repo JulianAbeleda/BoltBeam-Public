@@ -130,13 +130,15 @@ def divergence(copy:list[dict], noise:list[dict], th:dict[str, Any]) -> dict[str
   A noise run with no spread (SE 0) did nothing at this stride and is refused: there is no line to hold the copy to.
   Rows with rest (blocks()'s: the mass outside both top lists, which the KL's partition does not see) are also held to
   the noise run's: the copy's mean rest above the noise run's mean + t(two-sided) SE is refused, so the copy's KL lower
-  bound is compared to the noise run's on no more unseen mass than the noise run's own upper bound on it."""
+  bound is compared to the noise run's on no more unseen mass than the noise run's own upper bound on it. A bounded
+  position (blocks()) in either run's blocks makes the kld check "bounded": reported, never pass or fail (below)."""
   conf, least = th["confidence"], th["lossy"]["min_items"]
   for name, rows in (("copy", copy), ("noise", noise)):
     if not rows or any(not isinstance(r, dict) or "id" not in r or not isinstance(r.get("positions"), int) or r["positions"] < 1
                        or not all(isinstance(r.get(k), (int, float)) and not isinstance(r.get(k), bool) and math.isfinite(r[k]) for k in ("kld", "dp"))
-                       or r["kld"] < 0 or not -1 <= r["dp"] <= 1 for r in rows):
-      raise Refused(f"the {name} run's divergence has a block without an id, a whole positions count, a kld >= 0 or a dp in [-1, 1]")
+                       or r["kld"] < 0 or not -1 <= r["dp"] <= 1
+                       or not (isinstance(r.get("bounded"), int) and not isinstance(r["bounded"], bool) and 0 <= r["bounded"] <= r["positions"]) for r in rows):
+      raise Refused(f"the {name} run's divergence has a block without an id, a whole positions count, a kld >= 0, a dp in [-1, 1] or a bounded count")
     if len({r["id"] for r in rows}) != len(rows):
       raise Refused(f"the {name} run's divergence names a block twice")
   x, y = ({r["id"]: r for r in rows} for rows in (copy, noise))
@@ -164,50 +166,95 @@ def divergence(copy:list[dict], noise:list[dict], th:dict[str, Any]) -> dict[str
     line = (m0 if key == "kld" else abs(m0)) + t2 * se0
     out[key] = {"copy": sign * m, "copy_se": se, "noise": sign * m0, "noise_se": se0, "line": line, "worse_bound": m + t1 * se,
                 "verdict": "pass" if m + t1 * se <= line else "fail"}
-  out["verdict"] = "pass" if out["kld"]["verdict"] == out["dp"]["verdict"] == "pass" else "fail"
+  out["bounded"] = [sum(x[i].get("bounded", 0) for i in x), sum(y[i].get("bounded", 0) for i in x)]
+  v = ("bounded" if any(out["bounded"]) else out["kld"]["verdict"], out["dp"]["verdict"])   # lower bounds: mean + t SE is not monotone in one value
+  out["kld"]["verdict"] = v[0]
+  out["verdict"] = "fail" if "fail" in v else "pass" if v == ("pass", "pass") else "inconclusive"
   return out
 
 
-def blocks(base:list[dict], run:list[dict], size:int, stride:int | None = None, keep:set[int] | None = None) -> dict[str, Any]:
+def blocks(base:list[dict], run:list[dict], size:int, stride:int | None = None, keep:set[int] | None = None, logit_range:float | None = None) -> dict[str, Any]:
   """divergence()'s rows from teacher-forced distributions (rows pos, ref, top [[id, logprob]], prompt_n; the original's
   base, the run's run, on the same positions): per position KL(base || run) on the partition {each token in both top
   lists} + {the rest, one bucket} (exact on that partition, a lower bound on the full-vocabulary KL), and dp, the
   reference token's probability change, run less base. Positions whose prompt_n is not stride (default: the most common;
   a cache miss) are dropped in both, and any not in keep (search/identity.judged: the positions every arm hit); blocks
   of size consecutive positions, the last partial one dropped. Explicit, not silent:
-    rest   a mass at or under FLOAT32 x the lists' length is rounding: as 0 (p log p/q -> 0 as p -> 0). A base rest above
-           that where the run's is not is refused: the original puts probability where the run's list leaves none, the
-           KL there is unbounded at this n_probs (teacher-force again with more). A block's rest: the mean of max(base's,
+    rest   a mass at or under FLOAT32 x the lists' length (guard) is rounding: as 0 (p log p/q -> 0 as p -> 0). A base
+           rest above that where the run's is at or under 2 guard is a bounded position (bounded; counted per block): the
+           run's bucket may be ~0, so its KL is only a lower bound (the term at pl log(pl / (rest + guard)), pl the base
+           rest less rounding), no finite upper (kld.finite false; mean_measured: over the others). A block's rest: max(base's,
            run's) mass outside the tokens both lists hold, the probability the KL's lower bound does not see
            (divergence() holds the copy's to the noise run's).
     ref    a reference token a list does not hold counts ABSENT (0; its probability is in [0, the list's least]): dp is
            then a bound, and ref_outside_top counts the positions where either list lacks it.
-  Also llama.cpp's summary figures (tools/perplexity): mean, median, p99, max KL, same top token, RMS dp."""
+    tail   with logit_range R (the model's logits span at most R: 2 x its final softcap), a bounded position gets a finite
+           upper bound instead: every token the run's list leaves out has q >= q_top e^-R (its logit at least R under the
+           top token's), so each base token t outside the tokens both lists hold adds at most p_t log(p_t / (q_top e^-R)),
+           and their mass pr at most pr log(p_cap / (q_top e^-R)), p_cap the largest such p_t (an unlisted one is at most
+           the base list's least). Such a position is counted in tail, not bounded.
+  Also llama.cpp's summary figures (tools/perplexity): mean, median, p99, max KL, same top token (top-1 agreement: the
+  highest listed logprob of each, which needs no tail), RMS dp."""
   stride = statistics.mode(r["prompt_n"] for r in base) if stride is None else stride
-  b, r = ({x["pos"]: x for x in rows if x["prompt_n"] == stride and (keep is None or x["pos"] in keep)} for rows in (base, run))
+  b, r = ({x["pos"]: x for x in rows if (x["prompt_n"] == stride or x.get("all_rows")) and (keep is None or x["pos"] in keep)} for rows in (base, run))   # all_rows: every row of one prompt
   pos = sorted(b.keys() & r.keys())
   if not pos:
     raise Refused(f"no teacher-forced position both runs hit with an append of {stride} tokens")
-  kl, dp, rest, same, miss = [], [], [], 0, 0
+  kl, dp, rest, same, miss, bounded, tail = [], [], [], 0, 0, [], 0
   for i in pos:
     p, q = ({t: math.exp(lp) for t, lp in x[i]["top"]} for x in (b, r))
     both, guard = p.keys() & q.keys(), FLOAT32 * (len(p) + len(q))
     pr, qr = max(1 - sum(p[t] for t in both), 0.0), max(1 - sum(q[t] for t in both), 0.0)
-    if pr > guard >= qr:
-      raise Refused(f"position {i}: the original puts {pr:.3g} of its probability outside the tokens both top lists hold and the run's list leaves "
-                    f"none there (under {guard:.2g}, rounding): the KL is unbounded at {len(p)} listed tokens; teacher-force again with more n_probs")
-    kl.append(max(sum(p[t] * math.log(p[t] / q[t]) for t in both) + (pr * math.log(pr / qr) if pr > guard else 0.0), 0.0))
+    lone, pl = pr > guard and qr <= 2 * guard, pr - FLOAT32 * len(p)   # the run's bucket in [0, qr + guard]; the base's at its rounding floor
+    seen = sum(p[t] * math.log(p[t] / q[t]) for t in both)
+    if lone and logit_range is not None:   # the finite upper bound on the tail (tail, above)
+      tail += 1
+      cap = max([p[t] for t in p if t not in both] + [min(p.values())])
+      kl.append(max(seen + pr * (math.log(cap) - max(lp for _, lp in r[i]["top"]) + logit_range), 0.0))
+    else:
+      bounded += [i] * lone
+      kl.append(max(seen + (pl * math.log(pl / (qr + guard)) if lone else pr * math.log(pr / qr) if pr > guard else 0.0), 0.0))
     rest.append(max(x if x > guard else 0.0 for x in (pr, qr)))   # rounding is 0, as above
     ref = b[i]["ref"]
     dp.append(q.get(ref, ABSENT) - p.get(ref, ABSENT))
     miss += ref not in p or ref not in q
-    same += b[i]["top"][0][0] == r[i]["top"][0][0]
-  rows = [{"id": k, "positions": size, **{f: sum(v[k * size:(k + 1) * size]) / size for f, v in (("kld", kl), ("dp", dp), ("rest", rest))}}
-          for k in range(len(pos) // size)]
+    same += max(b[i]["top"], key=lambda t: t[1])[0] == max(r[i]["top"], key=lambda t: t[1])[0]
+  cut, out = set(bounded), [j for j, i in enumerate(pos) if i not in bounded]
+  rows = [{"id": k, "positions": size, "bounded": sum(i in cut for i in pos[k * size:(k + 1) * size]),
+           **{f: sum(v[k * size:(k + 1) * size]) / size for f, v in (("kld", kl), ("dp", dp), ("rest", rest))}} for k in range(len(pos) // size)]
   s = sorted(kl)
-  return {"blocks": rows, "positions": len(pos), "dropped": len(base) - len(pos), "ref_outside_top": miss,
-          "kld": {"mean": sum(kl) / len(kl), "median": s[len(s) // 2], "p99": s[min(len(s) - 1, int(0.99 * len(s)))], "max": s[-1]},
+  return {"blocks": rows, "positions": len(pos), "dropped": len(base) - len(pos), "ref_outside_top": miss, "bounded": bounded, "tail": tail,
+          "kld": {"mean": sum(kl) / len(kl), "median": s[len(s) // 2], "p99": s[min(len(s) - 1, int(0.99 * len(s)))], "max": s[-1],
+                  "finite": not bounded, "mean_measured": sum(kl[j] for j in out) / len(out) if out else None},
           "same_top": same / len(pos), "dp_mean": sum(dp) / len(dp), "dp_rms": math.sqrt(sum(x * x for x in dp) / len(dp))}
 
 
-__all__ = ["ABSENT", "FLOAT32", "blocks", "divergence", "noise_pair", "noninferior", "paired", "z"]
+def within(d:float, se:float, margin:float, q:float) -> dict[str, Any]:
+  """The harm d against a stated margin. pass: d + q SE <= margin; fail: d - q SE > margin; else inconclusive."""
+  worse, least = d + q * se, d - q * se
+  return {"verdict": "pass" if worse <= margin else "fail" if least > margin else "inconclusive", "harm": d, "se": se, "margin": margin, "worse_bound": worse, "least_bound": least}
+
+
+def member_limit(family:list[float], confidence:float) -> float:
+  """The one-sided prediction bound for one new member of the family: mean + t(n - 1) s sqrt(1 + 1 / n)."""
+  m, se = _mean_se(family)
+  return m + z(confidence, len(family) - 1) * se * math.sqrt(len(family) + 1)   # s sqrt(1 + 1 / n) = SE sqrt(n + 1)
+
+
+def text_loss(base:list[dict], run:list[dict], size:int, keep:set[int]) -> tuple[list[float], int]:
+  """The text's own loss, run less base (nats a token, -log p of the token that is really there), paired by position and
+  averaged over blocks of size kept positions, the last partial one dropped; and the positions where either list lacks
+  that token (and has no ref_logprob of its own). There its loss is read at the list's least probability, in the base as
+  in the run: one rule for every arm and no jump as a token crosses the list's end, but a fall below it is not seen (the
+  KL's rest bucket sees it)."""
+  b, x = ({r["pos"]: r for r in rows if r["pos"] in keep} for rows in (base, run))
+  at, miss, pos = [], 0, sorted(b.keys() & x.keys())
+  for i in pos:
+    lp = [r.get("ref_logprob", dict(r["top"]).get(r["ref"])) for r in (b[i], x[i])]
+    miss += None in lp
+    p, q = (min(v for _, v in r["top"]) if v is None else v for v, r in zip(lp, (b[i], x[i])))
+    at.append(p - q)
+  return [sum(at[k:k + size]) / size for k in range(0, len(pos) - size + 1, size)], miss
+
+
+__all__ = ["ABSENT", "FLOAT32", "blocks", "divergence", "member_limit", "noise_pair", "noninferior", "paired", "text_loss", "within", "z"]

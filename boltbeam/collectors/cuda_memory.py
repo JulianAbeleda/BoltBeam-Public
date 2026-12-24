@@ -106,6 +106,7 @@ def _measure(argv, env, out: Path, launches):
        '--clock-control','none','--replay-mode','application','--kernel-name-base','demangled','--rename-kernels','off','--kernel-name','regex:('+'|'.join(map(re.escape,names))+')',
        '--metrics',','.join(metrics.values()),'--csv','--log-file',str(base.with_suffix('.log')),
        '--export',str(base),'--force-overwrite',*argv]
+  from boltbeam.profiler.ncu_counters import MEM_MAX,capped;cmd=capped(cmd,user_mem_max=MEM_MAX)  # the user's capped scope, as every ncu run
   base.with_suffix('.command.json').write_text(json.dumps(cmd,indent=2))
   rows=run_driver(cmd,env=env,log=base.with_suffix('.engine.log'),timeout_s=7200)
   raw=subprocess.run(['ncu','--import',str(base.with_suffix('.ncu-rep')),'--page','raw','--csv','--rename-kernels','off','--print-units','base'],capture_output=True,text=True,check=True)

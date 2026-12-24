@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import hashlib, json, math, re
+from collections.abc import Mapping
 from typing import Any
 
 from boltbeam.core.canonical import canonical_json, sha256_json as canonical_hash  # the one canonical JSON and its sha256
@@ -141,4 +142,21 @@ class KernelRoute:
   def to_dict(self) -> dict[str, Any]: return json.loads(self._canonical)
 
 
-__all__ = ["KERNEL_CANDIDATE_SCHEMA", "KERNEL_ROUTE_SCHEMA", "KernelCandidate", "KernelRoute", "canonical_hash", "canonical_json"]
+__all__ = ["JSONValue", "LegalDimensionProposal", "KERNEL_CANDIDATE_SCHEMA", "KERNEL_ROUTE_SCHEMA", "KernelCandidate", "KernelRoute", "canonical_hash", "canonical_json"]
+
+
+JSONValue = str | int | float | bool | None | tuple["JSONValue", ...] | Mapping[str, "JSONValue"]
+
+
+@dataclass(frozen=True)
+class LegalDimensionProposal:
+  """Legal values proposed for one independent axis; not a population."""
+  path: str
+  values: tuple[JSONValue, ...]
+
+  def __post_init__(self) -> None:
+    if not self.path or any(not part for part in self.path.split(".")): raise ValueError("dimension proposal path is required")
+    if not self.values: raise ValueError(f"dimension proposal {self.path!r} has no legal values")
+    # canonical_json is an equality key for values here, never a candidate identity.
+    if len({canonical_json(value) for value in self.values}) != len(self.values):
+      raise ValueError(f"dimension proposal {self.path!r} contains duplicate values")

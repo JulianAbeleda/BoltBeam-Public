@@ -74,37 +74,19 @@ func (m Model) listRemote() tea.Cmd {
 
 // startFetch starts the fetch of ids (none: every run) as the fetch job.
 func (m Model) startFetch(ids []string) tea.Cmd {
-	argv, store, repo := m.client.FetchArgv(m.f.Fetch.Dest, m.f.fetchPort(), ids, m.f.Fetch.Traces), m.store, m.client.Repo
+	argv := m.client.FetchArgv(m.f.Fetch.Dest, m.f.fetchPort(), ids, m.f.Fetch.Traces)
 	return func() tea.Msg {
-		job, err := store.Start(fetchJob, repo, argv)
-		if err != nil {
-			return noteMsg("The fetch did not start: " + err.Error())
-		}
-		return fetchJobMsg{&job, nil}
+		return m.launchJob(fetchJob, argv, "The fetch did not start: {why}", func(job *jobs.Job) tea.Msg { return fetchJobMsg{job, nil} })
 	}
 }
 
 // loadFetch reads the fetch job and its whole log: the answer is one JSON object, longer than a tail.
 func (m Model) loadFetch() tea.Cmd {
-	store := m.store
-	return func() tea.Msg {
-		job, err := store.Status(fetchJob)
-		if err != nil {
-			return fetchJobMsg{nil, nil}
-		}
-		lines, _ := store.Tail(fetchJob, 0)
-		return fetchJobMsg{&job, lines}
-	}
+	return m.readJob(fetchJob, 0, func(job *jobs.Job, lines []string) tea.Msg { return fetchJobMsg{job, lines} })
 }
 
 func (m Model) stopFetch() tea.Cmd {
-	store := m.store
-	return func() tea.Msg {
-		if _, err := store.Stop(fetchJob); err != nil {
-			return noteMsg("Stop failed: " + err.Error())
-		}
-		return noteMsg("Sent SIGTERM to the fetch. Runs already in saved runs stay; the run in flight is not kept.")
-	}
+	return m.stopJob(fetchJob, stopFailed, noteMsg("Sent SIGTERM to the fetch. Runs already in saved runs stay; the run in flight is not kept."))
 }
 
 // fetchAnswer is a fetch job's message: while it copies the screen ticks; when it ends, its answer (or why there is

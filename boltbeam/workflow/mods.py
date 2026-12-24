@@ -15,20 +15,24 @@ read only for a patch's text or a kernel manifest, at the commit read.
     plan     the mods that fit a checkout (--src, else the current build's source, engine_patches.json apply): base =
              its commit (HEAD checked against the mods' base and said), or else each in series order applied in a
              scratch clone; a tree without .git cannot say its commit: it is taken, unchecked and said so, as the base
-             of the newest released mods version (or --base); the chosen ones (by default the series: its identical
+             of --base, else of the one live released mods version (none or several: refused; retired: never); the chosen ones (by default the series: its identical
              and quality-gated mods, the set the benchmarks measured; parked never) checked the
              same way, a mod whose apply dependency is not chosen named and left out, changes in the checkout that a
              clone does not carry named
-    apply    a clone of the checkout at its commit (theirs is never changed; a rerun resets the clone), every chosen
-             mod applied or none (a tree without .git: a copy, made a repo of its own), built with the engine's
-             install recipe (engine_update.install) configured with the base commit and no fetch (apply row commit_cmake, offline_cmake) and
-             recorded in builds.json under `modded`, replaced by its key on a rerun (a taken tree's key marked -copy),
-             as applied, not verified (a taken tree: base unchecked too); each kernel the build matches installed in
-             its folder (kernels/), its manifest the value a run gives the hook's switch (run_env)
+    apply    the one way a project engine build is made (build-identity step 2): a clone of a git checkout at its
+             commit (theirs is never changed; a rerun resets the clone; a tree without .git or a local-only engine
+             commit refused: its changes are in no commit a record could name), every chosen mod applied or none, from
+             the mods repo at the commit read (--mods-src: a local checkout, refused when it has uncommitted changes),
+             built with the engine's install recipe (engine_update.install: its library path $ORIGIN) configured with
+             the base commit and no fetch (apply row commit_cmake, offline_cmake), in a new folder (--name, else the
+             key; never over a folder it did not begin), recorded in builds.json under `modded` as applied, not
+             verified, with `made` (mods commit and where it stands, base commit and checkout) and made_record (root,
+             source, configure settings, kernel lists with hashes, run identity); each kernel the build matches
+             installed in its folder (kernels/), its manifest the value a run gives the hook's switch (run_env)
     verify   after the build: the commit it says (apply row commit_header) is the base, else refused and not recorded;
              with the kernel hook among the mods (install_paths mod), each kernel row's manifest at the pin against
              that commit by the hook's own rule (install_paths commit_match), and its load said as not confirmed with
-             the line that confirms it; a taken tree's lines all say its base was told, not checked
+             the line that confirms it
 """
 from __future__ import annotations
 
@@ -96,8 +100,13 @@ def _own() -> pathlib.Path:  # BoltBeam's own clone, beside its engine scan, whe
   return engine_saved.engines_file().parent / "arkey_ie_mods"
 
 
+_SRC: list[pathlib.Path] = []  # --mods-src: a local mods checkout every patch and kernel of this run is read from (source())
+
+
 def _repo() -> pathlib.Path:
-  """The mods repo: $<env>, else the default path when a clone is there, else BoltBeam's own clone (ensure fetches it)."""
+  """The mods repo: --mods-src, else $<env>, else the default path when a clone is there, else BoltBeam's own clone (ensure fetches it)."""
+  if _SRC:
+    return _SRC[0]
   repo = pointer()["mods_repo"]
   given = pathlib.Path(os.path.expanduser(os.environ.get(repo["env"]) or repo["default_path"]))
   return given if os.environ.get(repo["env"]) or given.exists() else _own()
@@ -182,11 +191,12 @@ def unreadable(idx:dict[str, Any] | None) -> str | None:
 def resolve(say:Callable[[str], None] = print, pin:str | None = None) -> dict[str, Any]:
   """The commit of the mods repo `mods` reads (module doc, resolve): {commit, how, why, pin, words}; refused when a
   forced commit is missing or unreadable. The pin is the floor: a commit is taken only from origin's default branch
-  past it; anything that fails (offline, no default branch, a branch without the pin) reads the pin and says why."""
+  past it; anything that fails (offline, no default branch, a branch without the pin) reads the pin and says why.
+  With --mods-src (source()): that checkout at --pin, else at its HEAD, exactly; never fetched."""
   r = pointer()["mods_repo"]
   floor, env = r["pin"], r["pin_env"]
-  forced, by = (pin, "--pin") if pin else (os.environ.get(env), f"${env}")
-  w = ensure(say)
+  forced, by = (pin, "--pin") if pin else ("HEAD", f"--mods-src {_SRC[0]}") if _SRC else (os.environ.get(env), f"${env}")
+  w = _SRC[0] if _SRC else ensure(say)
   own = w == _own()
   if forced:
     if own and _git(w, "cat-file", "-e", f"{forced}^{{commit}}").returncode:
@@ -214,6 +224,48 @@ def resolve(say:Callable[[str], None] = print, pin:str | None = None) -> dict[st
   return _at(floor, "pin", _why("newer", commit=skipped[0][0], why=skipped[0][1]) if skipped else _why("at_pin"))
 
 
+@contextlib.contextmanager
+def source(mods_src:str | None):
+  """--mods-src: a local checkout of the mods repo (a work-in-progress branch counts) read for the block, at a commit only:
+  a checkout with uncommitted changes (tracked or untracked, ignored files aside) is refused, never read around, since a
+  change goes into a build only as a mods commit."""
+  if not mods_src:
+    yield None
+    return
+  w = pathlib.Path(os.path.realpath(os.path.expanduser(mods_src)))
+  if head_of(w) is None:
+    raise Refused(plain_mods("src_not_checkout", src=w))
+  if dirty := _git(w, "status", "--porcelain").stdout.splitlines():
+    raise Refused(plain_mods("src_dirty", src=w, n=len(dirty), files=", ".join(x[3:] for x in dirty[:5])))
+  _SRC[:] = [w]
+  try:
+    yield w
+  finally:
+    _SRC.clear()
+
+
+def upstream(engine:str, w:pathlib.Path, c:str) -> str | None:
+  """The remote branch of the engine's upstream repo (its release row's install repo) that holds this commit, or None:
+  a local commit, a local tag or a fork's branch is not upstream."""
+  from boltbeam.collectors import engine_builds as eb
+  want = str(((eb.rows().get(engine) or {}).get("install") or {}).get("repo") or "").rstrip("/").removesuffix(".git")
+  for remote in _git(w, "remote").stdout.split():
+    if want and _git(w, "remote", "get-url", remote).stdout.strip().rstrip("/").removesuffix(".git") == want:
+      got = [b for b in _git(w, "branch", "-r", "--contains", c).stdout.split() if b.startswith(remote + "/") and not b.endswith("/HEAD")]
+      if got:
+        return f"upstream ({got[0]})"
+  return None
+
+
+def standing(w:pathlib.Path, c:str) -> str:
+  """Where a commit of a checkout stands: the pin, on a remote branch or a tag (named), or local only."""
+  if c == pointer()["mods_repo"]["pin"]:
+    return "pin"
+  got = next((b for b in _git(w, "branch", "-r", "--contains", c).stdout.split() if "/" in b and not b.endswith("/HEAD")), None)
+  tag = (_git(w, "tag", "--contains", c).stdout.split() or [None])[0]
+  return f"on the remote ({got})" if got else f"tagged ({tag})" if tag else "local only"
+
+
 def _at(c:str, how:str, why:str, idx:dict[str, Any] | None = None) -> dict[str, Any]:
   from boltbeam.report import plain
   pin = pointer()["mods_repo"]["pin"]
@@ -233,7 +285,7 @@ def reading(at:dict[str, Any]):
 
 
 def record(at:dict[str, Any]) -> dict[str, Any]:  # what a plan, a build and a run on it keep of the commit read
-  return {k: at[k] for k in ("commit", "how", "why", "pin", "words")}
+  return {k: at[k] for k in ("commit", "how", "why", "pin", "words", "standing") if k in at}
 
 
 def at_pin(rel:str, what:str) -> str:
@@ -272,8 +324,47 @@ def install_kernels(engine:str, folder:pathlib.Path, checks:dict[str, Any]) -> l
     dest.mkdir(parents=True)
     for name, sha in k["files"].items():
       (dest / name).write_bytes(pin_bytes(k["dir"] + name, k["id"], sha))
-    out.append(str(dest / ip["manifest_file"]))
+    if ip["manifest_file"] in k["files"]:  # a files-only row (no list of its own): its files sit where another list names them
+      out.append(str(dest / ip["manifest_file"]))
   return out
+
+
+def _folder_taken(engine:str, state:dict[str, Any], into:pathlib.Path, name:str, key:str) -> str | None:
+  """Why a build may not be made in this folder under this name, or None: a name another record holds, or a folder that
+  is there and was not begun by `mods apply` for this recipe (its mark, no record of another key). A build never goes over
+  a folder made by hand."""
+  from boltbeam.collectors import engine_builds as eb
+  ours = False
+  for r in eb._records(state, engine):
+    if eb.name_of(r) == name and r.get("key") != key:
+      return plain_mods("name_taken", name=name, recipe=r.get("key") or r.get("version"))
+    if r.get("folder") and os.path.realpath(r["folder"]) == os.path.realpath(into):
+      if r.get("key") != key:
+        return plain_mods("folder_taken", folder=into, other=eb.name_of(r))
+      ours = True
+  if into.exists() and not ours and not (into / eb.MARK).is_file():
+    return plain_mods("folder_not_ours", folder=into)
+  return None
+
+
+def made_record(engine:str, build:dict[str, Any]) -> dict[str, Any]:
+  """What a build record holds past the mods (build-identity step 2): its root and source and the configure settings that
+  change the code (the engine's adapter, engine_builds.configure), each installed kernel list with its files' sha256 and its
+  entry ids, and the run identity of its programs (engine_builds.identity: the files the loader resolves, hashed)."""
+  from boltbeam.collectors import engine_builds as eb
+  rows_ = {k["id"]: k for k in index().get("kernels", [])}
+  name = pointer()["install_paths"].get(engine, {}).get("manifest_file", "manifest.json")
+  kernels = [{"id": c["id"], "dir": str(kernel_dir(pathlib.Path(build["folder"]), rows_[c["id"]])), "files": rows_[c["id"]]["files"],
+              "entries": sorted(_entry_ids(kernel_dir(pathlib.Path(build["folder"]), rows_[c["id"]]) / name) or [])}
+             for c in (build.get("checks") or {}).get("kernels", []) if c.get("matches") and c["id"] in rows_]
+  try:
+    sel = eb.selected(engine, build, env={"PATH": os.environ.get("PATH", "")}, state={})
+  except eb.NotSelected as exc:
+    return {"kernels": kernels, "identity": {"build": None, "why": str(exc)}, "configure": None, "root": None, "source": None}
+  conf = eb.configure(engine, sel.get("root"))
+  return {"kernels": kernels, "root": sel.get("root"), "source": sel.get("source"), "configure": conf.get("settings"),
+          **({"configure_why": conf["why"]} if conf.get("why") else {}),
+          "identity": eb.identity(sel, {"PATH": os.environ.get("PATH", "")})}
 
 
 def kernel_manifest(engine:str, checks:dict[str, Any], folder:pathlib.Path) -> str | None:
@@ -283,7 +374,7 @@ def kernel_manifest(engine:str, checks:dict[str, Any], folder:pathlib.Path) -> s
   reads one list, so an added kernel ships as its own dir, off by default): the one whose installed entries every other
   one's hold. None when that is not one row."""
   rows, by = {k["id"]: k for k in index().get("kernels", [])}, {m["id"]: m for m in mods()}
-  got = [rows[c["id"]] for c in checks.get("kernels", []) if c.get("matches")]
+  got = [rows[c["id"]] for c in checks.get("kernels", []) if c.get("matches") and not c.get("files_only")]
   under = {f"{h.rsplit('/', 1)[0]}/{d}" for h in {k["hook"] for k in got} for d in (by.get(h) or {}).get("depends_on", {}).get("run", [])}
   top, name = [k for k in got if k["hook"] not in under], pointer()["install_paths"][engine]["manifest_file"]
   if len(top) > 1:
@@ -317,15 +408,43 @@ def same_commit(engine:str, build:str | None, entry:str | None) -> bool:
   return n >= rule["min_prefix"] and build[:n] == entry[:n]
 
 
+def version_of(engine:str, commit:str | None) -> dict[str, Any] | None:
+  """The mods version whose base IS this commit (a version's identity is its base.commit, the tag a name for it; the
+  kernel hook's commit rule, same_commit), live or retired (`retired: True`); None for a commit no version names. The
+  one way BoltBeam says which engine base a build is: a build number is display, never the key."""
+  if not commit:
+    return None
+  idx = index()
+  rule = isinstance(pointer()["install_paths"].get(engine), dict) and "commit_match" in pointer()["install_paths"][engine]
+  same = (lambda a, b: same_commit(engine, a, b)) if rule else (lambda a, b: a == b)   # no hook rule: equal or nothing
+  for retired, vs in ((False, idx.get("versions") or []), (True, (idx.get("retired") or {}).get("versions") or [])):
+    v = next((v for v in vs if v.get("engine") == engine and v["base"].get("commit") and same(commit, v["base"]["commit"])), None)
+    if v is not None:
+      return {"version": v["version"], "commit": v["base"]["commit"], "tag": v["base"].get("tag"), "retired": retired}
+  return None
+
+
 def _base(engine:str, want:str | None) -> str:
-  """The base commit a tree without .git is taken at: --base (a mods version or a commit), else the newest released
-  version's (its base names a release; the commit-named versions are unreleased lines)."""
+  """The base commit a tree without .git is taken at: --base (a live mods version or its base commit), else the
+  engine's only live version, else its one live version whose base names a release (the commit- and tag-named versions
+  are lines a tree cannot be told apart by: its build number comes from git). Neither one: refused, never a guess. A
+  retired version (the index's retired.versions) is never taken; asked for by name or commit, refused with when and why."""
   vs = [v for v in index().get("versions", []) if v["engine"] == engine and v["base"].get("commit")]
+  live = ", ".join(v["version"] + (f" (tag {v['base']['tag']})" if v["base"].get("tag") else "") for v in vs)
   if not want:
-    return max(vs, key=lambda v: [int(x) for x in re.findall(r"\d+", v["base"].get("release") or "")])["base"]["commit"]
-  got = next((v["base"]["commit"] for v in vs if want == v["version"] or same_commit(engine, want, v["base"]["commit"])), None)
+    if len(one := vs) == 1 or len(one := [v for v in vs if v["base"].get("release")]) == 1:
+      return one[0]["base"]["commit"]
+    raise Refused(f"a {engine} tree without .git cannot say its commit and the mods index names "
+                  f"{'no' if not one else 'more than one'} released version to take it as: pass --base <version> "
+                  f"(one of {live or 'none'}) or its base commit")
+  match = lambda v: want == v["version"] or same_commit(engine, want, v["base"].get("commit"))  # noqa: E731
+  got = next((v["base"]["commit"] for v in vs if match(v)), None)
+  if got is None and (gone := next((v for v in (index().get("retired") or {}).get("versions", [])
+                                    if v["engine"] == engine and match(v)), None)):
+    raise Refused(f"--base {want} is {engine} mods version {gone['version']}, retired {gone.get('date', '(no date)')}: "
+                  f"{gone.get('why') or 'no reason recorded'}; pass a live one ({live})")
   if got is None:
-    raise Refused(f"--base {want} is not a {engine} mods version or base commit ({', '.join(v['version'] for v in vs)})")
+    raise Refused(f"--base {want} is not a {engine} mods version or base commit ({live})")
   return got
 
 
@@ -414,8 +533,10 @@ def plan(engine:str, src:pathlib.Path, labels:tuple[str, ...] | None = None, onl
         break
       conflicts += bad
       pick = [m for m in pick if m["id"] not in bad]
-  bases = sorted({m["base"].get("commit", "")[:9] for m in rows})
-  return {"head": head, "taken": taken,
+  bases, chosen = sorted({m["base"].get("commit", "")[:9] for m in rows}), {m["id"] for m in pick}
+  dropped = {i: held.get(i) or (plain_mods("dropped_needs", needs=", ".join(missing[i])) if i in missing else plain_mods("dropped_conflict", head=head[:9]))
+             for i in only or [] if i not in chosen}  # a mod --mod asked for that the build would leave out: apply refuses (_run)
+  return {"head": head, "taken": taken, "dropped": dropped,
           "fits": (f"base, taken: the tree has no .git, so it is taken to be the mods' base {head[:9]} (unchecked)" if taken
                    else f"base: HEAD {head[:9]} is the mods' base" if exact else f"another commit: HEAD {head[:9]} is not "
                    f"a mods base ({', '.join(bases)}); applied in series order in a clone"),
@@ -428,9 +549,10 @@ def plan(engine:str, src:pathlib.Path, labels:tuple[str, ...] | None = None, onl
           "not_chosen": [f"{m['id']} ({m['output']}, {m['state'] if m['id'] in ok else 'version not verified'})" for m in (exact or rows) if m["id"] not in ids]}
 
 
-def apply(engine:str, src:pathlib.Path, chosen:list[str], into:pathlib.Path, head:str, vendor, taken:bool = False) -> dict[str, Any]:
-  """Every chosen mod applied to the clone, or none: on a failure the clone is reset and the refusal names the mod.
-  taken: the tree has no .git, so head is the base it was told, never checked: never recorded as verified."""
+def apply(engine:str, src:pathlib.Path, chosen:list[str], into:pathlib.Path, head:str, vendor, *, jobs:int | None = None,
+          no_check:bool = False) -> dict[str, Any]:
+  """Every chosen mod applied to a clone of the checkout at its commit, or none: on a failure the clone is reset and the
+  refusal names the mod. jobs: the compile's parallel jobs (default: every core)."""
   from boltbeam.workflow import engine_update
   row = pointer()["apply"][engine]
   copy = into / row["source"]
@@ -440,37 +562,47 @@ def apply(engine:str, src:pathlib.Path, chosen:list[str], into:pathlib.Path, hea
     _reset(copy, src, head, row.get("copy_skip", []))
     raise Refused(f"{', '.join(failed)} did not apply on {head[:9]} in series order; nothing was applied")
   build = engine_update.install(engine, f"{head[:9]}-mods", into, vendor,
-                                {"cmake": [f.format(commit=head) for f in row.get("commit_cmake", [])] + row.get("offline_cmake", [])})
-  checks = verify(engine, into, head, rows, taken)
+                                {"cmake": [f.format(commit=head) for f in row.get("commit_cmake", [])] + row.get("offline_cmake", []),
+                                 **({"jobs": jobs} if jobs else {}), **({"no_build_check": True} if no_check else {})})
+  checks = verify(engine, into, head, rows)
   return {**build, "base_commit": head, "checks": checks, "kernel_manifests": install_kernels(engine, into, checks),
-          "kernel_manifest": kernel_manifest(engine, checks, into),
-          "status": "applied, not verified; base unchecked (no .git)" if taken else "applied, not verified",
+          "kernel_manifest": kernel_manifest(engine, checks, into), "status": "applied, not verified",
           "mods_commit": commit(), "mods": [{k: m.get(k) for k in ("id", "engine", "name", "switch", "output", "module", "sha256")} for m in rows]}
 
 
-def verify(engine:str, folder:pathlib.Path, head:str, rows:list[dict[str, Any]], taken:bool = False) -> dict[str, Any]:
-  """The built commit is the base (refused otherwise); each kernel the hook among rows would take, checked against it.
-  taken: the base was told to the build, not checked, so the header agrees by construction: every line says so."""
-  h, told = pointer()["apply"][engine].get("commit_header"), f"base taken, unchecked: the build was told it is {head[:9]}" if taken else ""
+def verify(engine:str, folder:pathlib.Path, head:str, rows:list[dict[str, Any]]) -> dict[str, Any]:
+  """The built commit is the base (refused otherwise); each kernel the hook among rows would take, checked against it."""
+  h = pointer()["apply"][engine].get("commit_header")
   if not h:
-    return {"commit": told or "not checked: the engine's apply row names no commit header"}
+    return {"commit": "not checked: the engine's apply row names no commit header"}
   text = (folder / h["path"]).read_text() if (folder / h["path"]).is_file() else ""
   got = m.group(1) if (m := re.search(h["pattern"], text)) else None
   if not same_commit(engine, got, head):
     raise Refused(f"the build says its commit is {got or 'nothing'} ({folder / h['path']}), not the base {head[:9]}: "
                   "a kernel manifest checks the build's commit, so it would not load; the build is not recorded")
-  out: dict[str, Any] = {"commit": told or f"{got} ({h['path']}), the base {head[:9]}"}
+  out: dict[str, Any] = {"commit": f"{got} ({h['path']}), the base {head[:9]}"}
   ip = pointer()["install_paths"].get(engine) or {}
   if hook := next((m for m in rows if m["name"] == ip.get("mod")), None):
-    out["kernels"] = [{**k, "loaded": f"{told}; {k['loaded']}" if told else k["loaded"]}
-                      for k in (_kernel(engine, k, got, hook, ip, folder) for k in index().get("kernels", []) if k["hook"] in {m["id"] for m in rows})]
+    out["kernels"] = [_kernel(engine, k, got, hook, ip, folder) for k in index().get("kernels", []) if k["hook"] in {m["id"] for m in rows}]
   return out
+
+
+def dry_kernels(engine:str, chosen:list[str], head:str, into:pathlib.Path) -> list[dict[str, Any]]:
+  """verify's kernel rows before a build: each kernel the chosen hook would take, its manifest at the pin against the
+  base commit (the commit the build is configured to state, commit_cmake), so a list that would not load is said first."""
+  ip = pointer()["install_paths"].get(engine) or {}
+  rows = [m for m in mods(engine) if m["id"] in chosen]
+  if not (hook := next((m for m in rows if m["name"] == ip.get("mod")), None)):
+    return []
+  return [_kernel(engine, k, head, hook, ip, into) for k in index().get("kernels", []) if k["hook"] in {m["id"] for m in rows}]
 
 
 def _kernel(engine:str, k:dict[str, Any], built:str, hook:dict[str, Any], ip:dict[str, Any], folder:pathlib.Path) -> dict[str, Any]:
   """One kernel row's manifest at the pin against the built commit; a manifest that cannot be read says unknown (the
   build is still recorded). matches: the hook would take it on this build, so apply installs it beside the build."""
   rel = k["dir"] + ip["manifest_file"]
+  if ip["manifest_file"] not in (k.get("files") or {}):  # no list of its own: installed beside the lists that name its files (../dir/)
+    return {"id": k["id"], "builds": [], "matches": True, "files_only": True, "loaded": plain_mods("kernel_files_only")}
   try:
     text = at_pin(rel, k["id"])
     man = json.loads(text)
@@ -496,7 +628,7 @@ def arguments(p, hide_apply:bool = False) -> None:
   from boltbeam.workflow.context_audit import OUTPUTS
   p.add_argument("--engine", choices=list(engine_builds.rows()), help="default: the one engine with mods for this machine's build")
   p.add_argument("--src", help="the source of the build you run (default: the current build's src)")
-  p.add_argument("--base", help="a source without .git: the mods version or base commit it is (default: the newest released one's)")
+  p.add_argument("--base", help="a source without .git: the mods version or base commit it is (default: the one live released version's; none or several: refused)")
   p.add_argument("--apply", action="store_true", help=argparse.SUPPRESS if hide_apply else  # `boltbeam mods apply`
                  "apply the chosen mods to a clone of it and build it (yours is never changed)")
   p.add_argument("--label", action="append", default=[], choices=list(OUTPUTS[:3]),
@@ -506,6 +638,15 @@ def arguments(p, hide_apply:bool = False) -> None:
   p.add_argument("--allow-build-only", action="store_true", help="also apply mods that only build on this chip, never checked there "
                  "(their output and speed there are unknown); said in the plan and kept on the build record")
   p.add_argument("--rebuild", action="store_true", help="with apply: build the chosen mods again even when that build is already on disk")
+  p.add_argument("--mods-src", help="a local checkout of arkey_ie_mods (any branch) to read the mods from, at its HEAD or --pin; "
+                 "refused when it has uncommitted changes (a change goes into a build as a mods commit only)")
+  p.add_argument("--name", help="with apply: the build's name and its folder under the engines root (default: its key); never an existing folder it did not begin")
+  p.add_argument("--jobs", type=int, help="with apply: parallel compile jobs (default: every core)")
+  p.add_argument("--dry-run", action="store_true", help="with apply: every check apply makes before it builds (the mods checkout, each --mod's row and "
+                 "evidence on this chip, the series applied on the base in a scratch clone, the base, the name and folder, the kernel manifests), "
+                 "then the build it would make or reuse and a RESULT line; nothing is built or saved")
+  p.add_argument("--no-build-check", action="store_true", help="with apply: build without the engine's own operator test (it runs on the GPU); "
+                 "the record says not checked, and `boltbeam doctor --check --build NAME` runs it later (under the GPU lock)")
   p.add_argument("--pin", help="read arkey_ie_mods at exactly this commit (also $BOLTBEAM_IE_MODS_PIN; default: the newest "
                  "compatible commit past BoltBeam's pin, the pin when offline)")
 
@@ -528,14 +669,24 @@ def text(res:dict[str, Any]) -> str:
     qg = res.get("quality_gated") or {}
     out += [f"  mods that fit ({len(res['chosen'])}; " + (f"series, output {' or '.join(res['labels'])}):" if res.get("labels") else "named by --mod):"),
             *(f"    {m}" + (f" ({res['marks'][m]})" if m in (res.get("marks") or {}) else "") for m in res["chosen"] or ["none"])]
+    by = {m["id"]: m for m in mods()}
+    held = {i for i in by if left_off(by[i])} | set(pointer().get("plan_only") or {})  # a run on the build leaves these off (run_env): the user opts in
     out += [f"  quality-gated: {m}, its output may differ from stock with {sw or 'it'} on; evidence: {e or 'none recorded'}"
+            + (f"; off by default: set {sw} on your server line to opt in" if sw and {m, m.split('/')[0] + '/' + m.rsplit('/', 1)[-1]} & held else "")
             for m, (sw, e) in qg.items()]
+    off = [m for m in res["chosen"] if m not in qg and {m, m.split('/')[0] + '/' + m.rsplit('/', 1)[-1]} & held]  # built, switch left off
+    out += [f"  built, left off by a run on the build (available: set its switch on your server line): {', '.join(off)}"] * bool(off)
+    out += [f"  held on {res.get('chip')}: {m}: {why}" for m, why in (res.get("chip_held") or {}).items()]
     out += [f"  conflicts, left out: {', '.join(res['conflicts'])}"] * bool(res["conflicts"])
     out += [f"  left out, a mod it needs is not taken: {m} needs {', '.join(d)}" for m, d in res["missing_dependencies"].items()]
     out += [f"  not chosen: {m}" for m in res["not_chosen"]]
     out += [f"  not carried into the clone: {len(res['not_carried'])} uncommitted changes in your tree"] * bool(res["not_carried"])
-  if b := res.get("build"):
-    out += [f"{'already built, not rebuilt (--rebuild builds it again)' if res.get('reused') else 'built'}: {b['folder']} ({b['key']})",
+  if d := res.get("dry_run"):
+    out += ([f"dry run: would reuse {d['folder']} ({d['name']}); nothing built"] if d["would"] == "reuse" else
+            [f"dry run: would build {d['name']} into {d['into']} (base {d['base_standing']}); nothing built",
+             *(f"  kernel {k['id']}: {k['loaded']}" for k in d.get("kernels") or [])])
+  elif b := res.get("build"):
+    out += [f"{'already built, not rebuilt (--rebuild builds it again)' if res.get('reused') else 'built'}: {b['folder']} ({b.get('name') or b['key']})",
             f"  commit {(b.get('checks') or {}).get('commit')}", *(f"  kernel {k['id']}: {k['loaded']}" for k in (b.get("checks") or {}).get("kernels", []))]
   elif res.get("already_built") and not res.get("refused"):
     out.append(f"already built as {res['key']}: `boltbeam mods apply` offers it as it is (--rebuild builds it again)")
@@ -579,9 +730,12 @@ def modded(engine:str, path:str | None) -> dict[str, Any] | None:
 def found(engine:str, path:str | None, features) -> dict[str, Any] | None:
   """The mods a build has, from where it can be read: its build record (modded: a build `screen mods --apply` made, at any
   path the record names), else each mod's marker (index) among the names read from the build's files (features), as a
-  record of the same shape marked found "markers" (the version with the most markers; the series' default labels are its
-  mods, as an apply would choose; the others are named). None: no record and no marker, which is not proof of a stock
-  build (a marker renamed by a later mods version reads as absent), so a reader says it and how to fix it."""
+  record of the same shape marked found "markers" (the series' default labels are its mods, as an apply would choose; the
+  others are named). Its version: the one live version with markers here whose base commit the build's files carry (the
+  build was configured with it), else the one with markers no other live version has, else the only one with markers;
+  none of these one version: ambiguous, the candidates named, no mod's switch set, and how to state it said. None: no
+  record and no marker, which is not proof of a stock build (a marker renamed by a later mods version reads as absent),
+  so a reader says it and how to fix it."""
   from boltbeam.report import plain
   if rec := modded(engine, path):
     return rec
@@ -591,8 +745,15 @@ def found(engine:str, path:str | None, features) -> dict[str, Any] | None:
     return None
   if not hit:
     return None
-  ver = max({m.get("version") for m in hit}, key=lambda v: (sum(m.get("version") == v for m in hit), _ver(v)))
-  rows = [m for m in hit if m.get("version") == ver]
+  vs = sorted({m.get("version") for m in hit}, key=_ver)
+  only = lambda v: {m["marker"] for m in hit if m.get("version") == v} - {m.get("marker") for m in mods(engine) if m.get("version") != v}  # noqa: E731
+  pick = [[v for v in vs if (next((x for x in index().get("versions", []) if x["engine"] == engine and x["version"] == v), {})
+                             .get("base") or {}).get("commit") in names], [v for v in vs if only(v)], vs]
+  if not (one := next((p for p in pick if len(p) == 1), None)):
+    w, flags = plain.words()["mods"], " ".join((pointer().get("apply", {}).get(engine) or {}).get("commit_cmake") or []).format(commit="<base commit>")
+    return {"key": None, "found": "markers", "version": None, "ambiguous": vs, "mods": [], "other": [],
+            "status": w["found_ambiguous"].format(versions=", ".join(map(str, vs)), flags=flags or w["found_ambiguous_no_flags"])}
+  rows = [m for m in hit if m.get("version") == (ver := one[0])]
   ok = default_labels()
   return {"key": None, "found": "markers", "version": ver, "status": plain.words()["mods"]["found_markers"].format(n=len(rows), total=sum(m.get("version") == ver for m in mods(engine))),
           "mods": [{k: m.get(k) for k in ("id", "engine", "name", "switch", "output")} for m in rows if m.get("output") in ok],
@@ -688,33 +849,85 @@ def key_of(got:dict[str, Any]) -> str:
   return f"{got['head'][:9]}{'-copy' * got['taken']}-mods-{hashlib.sha256(' '.join(what).encode()).hexdigest()[:8]}"
 
 
+def in_build(engine:str, got:dict[str, Any]) -> dict[str, Any]:
+  """The code a build of the plan's chosen mods holds, apart from what was chosen (granted on its chip, labels allowed):
+  a module patch is applied whole (_series), so every row naming a chosen row's patch is in the build. code_in_build:
+  those ids; in_build_not_chosen: each one not chosen, with the why the plan's rows give it (rows)."""
+  by = {m["id"]: m for m in mods(engine)}
+  pats = {(by[i]["version"], by[i]["patch"]) for i in got["chosen"] if i in by}
+  ids = [m["id"] for m in mods(engine) if (m.get("version"), m.get("patch")) in pats]
+  why = {r["id"]: r["why"] for r in rows(engine, got, got["chosen"] if got.get("labels") is None else None)}  # labels None: --mod chose
+  return {"code_in_build": ids, "in_build_not_chosen": {i: plain_mods("in_build", why=why.get(i) or chip_why(by[i], got.get("chip")) or by[i]["state"])
+                                                        for i in ids if i not in got["chosen"]}}
+
+
+def _changed(engine:str, build:dict[str, Any]) -> list[str] | None:
+  """The build's own files (builds.changed: what its paths run, read again) and installed kernel files whose bytes
+  differ from the record, or are gone; None when the record holds no hashes of its build files."""
+  from boltbeam.workflow import builds
+  if (bad := builds.changed(engine, build)) is None:
+    return None
+  return bad + [str(f) for k in build.get("kernels") or [] for n, s in (k.get("files") or {}).items()
+                if not (f := pathlib.Path(k["dir"]) / n).is_file() or hashlib.sha256(f.read_bytes()).hexdigest() != s]
+
+
+def attest(engine:str, have:dict[str, Any], got:dict[str, Any], made:dict[str, Any]) -> dict[str, Any]:
+  """A later mods commit attested to a build already made (re-attest, never a rebuild): the commit read must give the
+  record's recipe key (key_of: the patch sha256s that commit's index names; in _run it is the key the build was found by,
+  so this guards other callers) and the build's files must be the bytes the record hashed, read again; the made-from
+  commit is never rewritten, and each commit's standing is said (made_from's judged in this mods_src). Refused otherwise."""
+  from boltbeam.collectors import engine_builds as eb
+  name, key = eb.name_of(have), key_of(got)
+  if key != have.get("key"):
+    raise Refused(plain_mods("attest_key", commit=made["mods_commit"][:9], got=key, recipe=have.get("key")))
+  if (bad := _changed(engine, have)) is None:
+    raise Refused(plain_mods("attest_no_hashes", name=name))
+  if bad:
+    raise Refused(plain_mods("attest_files", name=name, n=len(bad), files=", ".join(bad[:5])))
+  src, was = pathlib.Path(made["mods_src"]), (have.get("made") or {}).get("mods_commit") or have.get("mods_commit")
+  n = len(((have.get("identity") or {}).get("files") or {}).get("build") or [])
+  return {"mods_commit": made["mods_commit"], "mods_standing": made["mods_standing"], "mods_src": made["mods_src"], "key": key, "at": eb.now(),
+          "made_from": {"mods_commit": was, "judged_in": str(src), "mods_standing": standing(src, was) if was and not _git(src, "cat-file", "-e", f"{was}^{{commit}}").returncode
+                        else f"not in {src}"},
+          "checked": {"build_files": n, "kernel_files": sum(len(k.get("files") or {}) for k in have.get("kernels") or [])}, **in_build(engine, got)}
+
+
 def run(engine:str, *, src:str | None = None, labels:tuple[str, ...] | None = None, only:list[str] | None = None,
         base:str | None = None, apply_them:bool = False, backend:str | None = None, rebuild:bool = False,
-        pin:str | None = None, target:str | None = None, build_only:bool = False, say:Callable[[str], None] = print) -> dict[str, Any]:
+        pin:str | None = None, target:str | None = None, build_only:bool = False, say:Callable[[str], None] = print,
+        mods_src:str | None = None, name:str | None = None, jobs:int | None = None, no_check:bool = False, dry_run:bool = False) -> dict[str, Any]:
   """`screen mods`: the plan at the resolved commit (resolve; pin forces one), with its rows, the chosen set's key and
   whether that build is already on disk; with apply_them, the modded build, recorded (one already on disk is offered
   as it is unless rebuild). The commit read is said and kept as mods_commit. target: the chip the build is for; a mod
-  is taken only where its chip row allows (chip_why; build_only: --allow-build-only, said); backend: its build flags."""
+  is taken only where its chip row allows (chip_why; build_only: --allow-build-only, said); backend: its build flags.
+  mods_src: a local mods checkout read at a commit (source()); name: the build's name and folder; jobs: compile jobs.
+  dry_run (with apply_them): every check apply makes before it builds (the mods checkout, the plan: rows, chip evidence
+  per --mod, the series applied on the base in a scratch clone; the base upstream, the name, the folder, the kernel
+  manifests against the base commit), then {"dry_run": {...}}: what it would build or reuse; nothing is built or saved."""
   if engine not in pointer()["apply"]:
     return {"refused": f"no applier is wired for {engine} mods yet (engine_patches.json apply)"}
   if (chip := chip_of(target)) is None:
     return {"refused": plain_mods("chip_unknown")}
   try:
-    at = resolve(say, pin)
+    with source(mods_src) as w:
+      at = resolve(say, pin)
+      say(at["words"])
+      at["standing"] = standing(w or _repo(), at["commit"])
+      with reading(at):
+        got = _run(engine, src=src, labels=labels, only=only, base=base, apply_them=apply_them, backend=backend, rebuild=rebuild, say=say,
+                   chip=chip, build_only=build_only, name=name, jobs=jobs, no_check=no_check, dry_run=dry_run, made={"by": "mods apply", "mods_src": str(w or _repo()),
+                                                                                "mods_commit": at["commit"], "mods_standing": at["standing"]})
+        if "fits" in got:
+          got["rows"] = rows(engine, got, only)
   except (Refused, OSError, subprocess.SubprocessError) as exc:
     return {"refused": str(exc) if isinstance(exc, Refused) else f"{type(exc).__name__}: {exc}"}
-  say(at["words"])
-  with reading(at):
-    got = _run(engine, src=src, labels=labels, only=only, base=base, apply_them=apply_them, backend=backend, rebuild=rebuild, say=say,
-               chip=chip, build_only=build_only)
-    if "fits" in got:
-      got["rows"] = rows(engine, got, only)
   return {**got, "mods_commit": record(at)}
 
 
 def _run(engine:str, *, src:str | None, labels:tuple[str, ...] | None, only:list[str] | None, base:str | None,
          apply_them:bool, backend:str | None, rebuild:bool, say:Callable[[str], None], chip:str | None = None,
-         build_only:bool = False) -> dict[str, Any]:
+         build_only:bool = False, name:str | None = None, jobs:int | None = None, made:dict[str, Any] | None = None,
+         no_check:bool = False, dry_run:bool = False) -> dict[str, Any]:
   from boltbeam.collectors import engine_builds as eb
   from boltbeam.target import vendors
   state = eb.load()
@@ -727,33 +940,88 @@ def _run(engine:str, *, src:str | None, labels:tuple[str, ...] | None, only:list
     say(f"mods {engine}: {got['fits']}")
     if got["build_only"] and apply_them:  # the opt-in is said, never silent
       say(plain_mods("build_only_said", chip=chip, ids=", ".join(got["build_only"])))
+    if apply_them and got["dropped"]:  # a mod asked for by name is never left out of the build quietly
+      return {**got, "refused": plain_mods("asked_dropped", n=len(got["dropped"]), dropped="; ".join(f"{i}: {why}" for i, why in got["dropped"].items()))}
     if got["chosen"]:
       key = key_of(got)
       have = next((b for b in built(engine, state) if b.get("key") == key), None)
       got = {**got, "key": key, "already_built": have is not None}
     if not apply_them:
       return got
+    if got["taken"]:  # a tree without .git: its files are no commit, so what it carries past the base no record could name
+      return {**got, "refused": plain_mods("apply_taken", src=where)}
+    base_at = "the mods' base" if got["fits"].startswith("base:") else upstream(engine, where, got["head"])
+    if base_at is None:  # an engine commit upstream does not hold (a local tag or a fork's branch too): its changes are in no mods commit
+      return {**got, "refused": plain_mods("apply_local_base", src=where, head=got["head"][:9])}
+    if name and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
+      return {**got, "refused": plain_mods("name_bad", name=name)}
     if not got["chosen"]:
       held = "; ".join(f"{i}: {why}" for i, why in got["chip_held"].items())
       return {**got, "refused": plain_mods("chip_refused", chip=chip, held=held) if held else "no mod to apply on this commit with the labels allowed"}
+    prior = next((b for b in eb.entry(state, engine).get("modded") or [] if b.get("key") == key), None)  # on disk or not
+    if prior and name and eb.name_of(prior) != name:  # one recipe, one build: never a second name, never the old record dropped
+      return {**got, "refused": plain_mods("name_other", recipe=key,have=eb.name_of(prior), name=name)}
+    cur = eb.entry(state, engine).get("current") or {}
+    if rebuild and prior and cur.get("folder") and os.path.realpath(cur["folder"]) == os.path.realpath(prior.get("folder") or ""):
+      return {**got, "refused": plain_mods("rebuild_current", name=eb.name_of(prior))}  # never rebuilt in place under the live build
+    if dry_run and have and not rebuild:   # the reuse path's refusals, read only (it saves to builds.json): said, then stop
+      was = (have.get("made") or {}).get("mods_commit") or have.get("mods_commit")
+      if name and made and was and made.get("mods_commit") and made["mods_commit"] != was and made["mods_commit"] not in {x.get("mods_commit") for x in have.get("attested") or []}:
+        attest(engine, have, got, made)   # raises the refusal the real reuse would
+      ids, krows = {x["id"] for x in have.get("mods") or []}, {k["id"]: k for k in index().get("kernels", [])}
+      checks = verify(engine, pathlib.Path(have["folder"]), have["base_commit"], [m for m in mods(engine) if m["id"] in ids])
+      lack = [c["id"] for c in checks.get("kernels", []) if c.get("matches") and not kernel_dir(pathlib.Path(have["folder"]), krows[c["id"]]).is_dir()]
+      return {**got, "dry_run": {"would": "reuse", "folder": have["folder"], "name": eb.name_of(have), "key": key, "would_install_kernels": lack}}
     if have and not rebuild:
       if (r := have.get("mods_resolved") or {}).get("commit"):  # the same patches by key; say the commit it was made from
         say(_why("built_from", commit=r["commit"][:9], how=r.get("how")))
       say(f"mods {engine}: these mods are already built as {key} in {have['folder']}; nothing was rebuilt (--rebuild builds it again)")
+      was, a = (have.get("made") or {}).get("mods_commit") or have.get("mods_commit"), None
+      if name and made and made.get("mods_commit") and made["mods_commit"] != was and made["mods_commit"] not in {x.get("mods_commit") for x in have.get("attested") or []}:
+        if not was:  # a record with no made-from commit: nothing to attest beside, said; the reuse goes on as before
+          say(plain_mods("attest_no_made", name=name))
+        else:  # --name at a later commit of the same recipe: verified now (the record as found), saved once the reuse succeeds
+          a = attest(engine, have, got, made)
+      ids, krows = {x["id"] for x in have.get("mods") or []}, {k["id"]: k for k in index().get("kernels", [])}
+      checks = verify(engine, pathlib.Path(have["folder"]), have["base_commit"], [m for m in mods(engine) if m["id"] in ids])
+      if lack := [c for c in checks.get("kernels", []) if c.get("matches") and not kernel_dir(pathlib.Path(have["folder"]), krows[c["id"]]).is_dir()]:
+        install_kernels(engine, pathlib.Path(have["folder"]), {"kernels": lack})  # a kernel row a build made before files-only rows lacks
+        have = {**have, "checks": checks, **{k: v for k, v in made_record(engine, have).items() if k == "kernels"}}
+        e = eb.entry(state := eb.load(), engine)
+        e["modded"] = [b for b in e.get("modded") or [] if b.get("key") != key] + [have]
+        eb.save(state)
+        say(f"mods {engine}: kernel files installed into this build: {', '.join(c['id'] for c in lack)}")
       if have.get("kernel_manifest") is None and have.get("kernel_manifests") and (pick := kernel_manifest(engine, have.get("checks") or {}, pathlib.Path(have["folder"]))):
         have = {**have, "kernel_manifest": pick}  # a build recorded before the opt-in-dir pick: the pick, made with this index, saved
         e = eb.entry(state := eb.load(), engine)
         e["modded"] = [b for b in e.get("modded") or [] if b.get("key") != key] + [have]
         eb.save(state)
         say(f"mods {engine}: kernel list picked for this build: {pick}")
+      if a:
+        e = eb.entry(state := eb.load(), engine)
+        fresh = next((b for b in e.get("modded") or [] if b.get("key") == key), have)  # merged into the record as saved now
+        have = {**fresh, "attested": [*(fresh.get("attested") or []), a]}
+        e["modded"] = [b for b in e.get("modded") or [] if b.get("key") != key] + [have]
+        eb.save(state)
+        say(plain_mods("attested", recipe=key, commit=a["mods_commit"][:9], standing=a["mods_standing"], n=a["checked"]["build_files"],
+                       k=a["checked"]["kernel_files"], made=was[:9], made_standing=a["made_from"]["mods_standing"]))
       return {**got, "build": have, "reused": True}
-    into = pathlib.Path(state.get("root") or eb.state_file().with_name("engines")).expanduser() / engine / key
+    into = pathlib.Path(state.get("root") or eb.state_file().with_name("engines")).expanduser() / engine / (name or key)
+    if why := _folder_taken(engine, state, into, name or key, key):
+      return {**got, "refused": why}
+    if dry_run:   # every check above ran; the build would start here
+      return {**got, "dry_run": {"would": "build", "into": str(into), "name": name or key, "key": key, "base_standing": base_at,
+                                 "kernels": dry_kernels(engine, got["chosen"], got["head"], into)}}
     say(f"mods {engine}: {len(got['chosen'])} mods onto a clone of {where} at {got['head'][:9]}, built in {into}")
-    build = {**apply(engine, where, got["chosen"], into, got["head"], vendors.for_backend(backend), got["taken"]), "key": key,
-             "mods_resolved": _AT.get("record"), "chip": chip}
+    build = {**apply(engine, where, got["chosen"], into, got["head"], vendors.for_backend(backend), jobs=jobs, no_check=no_check), "key": key,
+             "name": name or key, "mods_resolved": _AT.get("record"), "chip": chip}
+    build["made"] = {**(made or {}), "base_src": str(where), "base_commit": got["head"], "base_standing": base_at, "at": eb.now()}
+    build |= made_record(engine, build) | in_build(engine, got)
     if got["build_only"]:  # kept on the record and its status: a run on it says so
       build |= {"build_only": got["build_only"], "status": f"{build['status']}; {plain_mods('build_only_status', chip=chip)}"}
-    for line in [f"commit {build['checks']['commit']}", *(f"kernel {x['id']}: {x['loaded']}" for x in build["checks"].get("kernels", []))]:
+    from boltbeam.workflow import build_check
+    for line in [f"commit {build['checks']['commit']}", *(f"kernel {x['id']}: {x['loaded']}" for x in build["checks"].get("kernels", [])),
+                 *([f"build check {build_check.words(build['build_check'])}"] if build.get("build_check") else [])]:
       say(f"mods {engine}: {line}")
   except (Refused, RuntimeError, OSError, subprocess.SubprocessError) as exc:  # engine_update.CannotInstall is a RuntimeError
     return {"refused": str(exc) if isinstance(exc, Refused) else f"{type(exc).__name__}: {exc}"}
@@ -820,18 +1088,54 @@ def run_on(m:dict[str, Any]) -> str | None:
   return on if sw.get("kind") == "env" and re.fullmatch(r"[A-Za-z0-9_.-]+", on) else None
 
 
-def run_env(build:dict[str, Any]) -> dict[str, str]:
-  """The switches a run on this modded build sets: each of its mods' (index rows by id) that run_on can set, and the
-  kernel hook's (install_paths mod) set to the manifest the build picked (kernel_manifest), else its one manifest."""
+def _run_rows(build:dict[str, Any]) -> list[dict[str, Any]]:  # the build's mods as a run on it reads them, on this chip
   by = {m["id"]: m for m in mods()}  # the build's own record wins: it may come from a commit past the pin (resolve)
   rows = [{**by.get(b["id"], {}), **{k: v for k, v in b.items() if v is not None}} for b in build.get("mods") or []]
   chip = build.get("chip") or chip_of(_this_chip())  # a build-only mod's switch only on a build made with the opt-in
-  rows = [m for m in rows if applies_on(chip_status(m, chip), m.get("id") in (build.get("build_only") or []))]
-  plan = pointer().get("plan_only") or {}  # set by a plan that spends what they free, never by default
-  out = {switch(m): on for m in rows if (on := run_on(m)) and not {f"{m.get('engine')}/{m.get('name')}", m.get("id")} & set(plan)}  # engine/name, or one version's id
+  return [m for m in rows if applies_on(chip_status(m, chip), m.get("id") in (build.get("build_only") or []))]
+
+
+def _plan_only(m:dict[str, Any]) -> bool:  # set by a plan that spends what it frees, never by default: engine/name, or one version's id
+  return bool({f"{m.get('engine')}/{m.get('name')}", m.get("id")} & set(pointer().get("plan_only") or {}))
+
+
+def left_off(m:dict[str, Any]) -> str | None:
+  """Why a run on a modded build leaves the mod's switch off, or None (it sets it where the chip grant allows): BoltBeam's
+  plan_only row, else the index row's switch.default_run "off" with its why, or "on" scoped by default_run_where to device
+  facts this device does not match or BoltBeam does not know (fail closed) (arkey_ie_mods engines.json rules). An index
+  without default_run: plan_only alone, as before the field."""
+  po, sw = pointer().get("plan_only") or {}, m.get("switch") or {}
+  key = next((k for k in (m.get("id"), f"{m.get('engine')}/{m.get('name')}") if k in po), None)
+  if key or sw.get("default_run") == "off":
+    return po[key] if key else sw.get("default_run_why") or "default_run off"
+  where = sw.get("default_run_where") if sw.get("default_run") == "on" else None
+  if where and any((have := device_facts()).get(k) != v for k, v in where.items()):
+    said = lambda f: ", ".join(f"{k} {f.get(k) if f.get(k) is not None else 'unknown'}" for k in where)  # noqa: E731
+    return f"measured on {said(where)} only; this device: {said(have)}"
+  return None
+
+
+def device_facts() -> dict[str, Any]:
+  """The facts a default_run_where names, of this machine's GPU: its target row's SM count (compute_units, the hardware
+  scan's) and compute capability as ggml numbers it (target/targets.chip_facts); None where BoltBeam does not know."""
+  from boltbeam.target.targets import chip_facts
+  f = chip_facts(_this_chip())
+  return {"compute_capability": f.get("cc"), "sm_count": f.get("sm_count")}
+
+
+def opt_in(build:dict[str, Any]) -> dict[str, str]:
+  """The switches of the build's mods whose output can differ from stock that a run leaves off (plan_only): {switch: its on value}."""
+  return {switch(m): on for m in _run_rows(build) if (on := run_on(m)) and left_off(m) and m.get("output") != "identical"}
+
+
+def run_env(build:dict[str, Any]) -> dict[str, str]:
+  """The switches a run on this modded build sets: each of its mods' (index rows by id) that run_on can set, and the
+  kernel hook's (install_paths mod) set to the manifest the build picked (kernel_manifest), else its one manifest."""
+  rows = _run_rows(build)
+  out = {switch(m): on for m in rows if (on := run_on(m)) and not left_off(m)}
   hook = next((m for m in rows if m.get("name") and m["name"] == (pointer()["install_paths"].get(m.get("engine")) or {}).get("mod")), None)
   got = [p for p in [build.get("kernel_manifest")] if p and os.path.isfile(p)] or [p for p in build.get("kernel_manifests") or [] if os.path.isfile(p)]
-  if hook and switch(hook) and len(got) == 1:  # the build's pick (kernel_manifest), else its one manifest
+  if hook and switch(hook) and not left_off(hook) and len(got) == 1:  # the build's pick (kernel_manifest), else its one manifest
     out[switch(hook)] = got[0]
   return out
 
@@ -853,13 +1157,15 @@ def rows(engine:str, got:dict[str, Any], only:list[str] | None = None) -> list[d
   in words, and chosen or not with why (data/plain_words.json mods). only: the --mod ids asked, when given."""
   from boltbeam.report import plain
   w = plain.words()["mods"]
-  held = got.get("chip_held") or {}
+  held, po = got.get("chip_held") or {}, pointer().get("plan_only") or {}
+  from boltbeam.workflow import tune  # the switches tune names (knob rows, spend rows): a plan_only switch none names is the user's alone
+  named = {k["name"] for k in tune.knobs(engine)} | {(r.get("read") or {}).get("env") for r in ((tune.table()["engines"].get(engine) or {}).get("spend") or {}).get("rows", [])}
   ids, ok = {*got["chosen"], *got["conflicts"], *got["missing_dependencies"], *held, *(n.split(" ")[0] for n in got["not_chosen"])}, verified()
   out = []
   for m in mods(engine):
     if m["id"] not in ids:
       continue
-    sw, on, plan = m.get("switch") or {}, run_on(m), bool({f"{engine}/{m['name']}", m["id"]} & set(pointer().get("plan_only") or {}))
+    sw, on, plan = m.get("switch") or {}, run_on(m), bool(left_off(m))
     hooked = m["name"] == (pointer()["install_paths"].get(engine) or {}).get("mod")
     if m["id"] in held:
       why = w["chip_held"].format(why=held[m["id"]])
@@ -886,8 +1192,8 @@ def rows(engine:str, got:dict[str, Any], only:list[str] | None = None) -> list[d
                 "about": w["about_module" if m.get("module") and title else "about_titled" if title else "about"].format(title=title, module=m.get("module"), files=", ".join(files) if len(files) <= 2 else f"{len(files)} files ({', '.join(files[:2])}, …)",
                                            added=m["lines"]["added"], removed=m["lines"]["removed"]),
                 "switch": f"{sw['name']}={on}" if on and not plan else sw.get("name"),
-                "switch_why": m.get("switch_null_why") if not sw else w["switch_held"].format(why=pointer()["plan_only"][m["id"]]) if m["id"] in (pointer().get("plan_only") or {})
-                              else w["switch_plan"].format(switch=sw["name"], on=on) if plan
+                "switch_why": m.get("switch_null_why") if not sw else w["switch_held"].format(why=left_off(m))
+                              if plan and (m["id"] in po or sw.get("name") not in named or not _plan_only(m)) else w["switch_plan"].format(switch=sw["name"], on=on) if plan
                               else None if on else w["switch_manifest"] if hooked else
                               w["switch_default_on"] if sw.get("default") == "on" else w["switch_unset"].format(on=sw.get("on")),
                 "output": m["output"], "output_words": w["output"].get(m["output"], m["output"])})

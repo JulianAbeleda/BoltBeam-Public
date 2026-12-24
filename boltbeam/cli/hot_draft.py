@@ -10,8 +10,10 @@ def cmd_hot_draft(args, out=sys.stdout) -> int:
   from boltbeam.core.refused import Refused
   from boltbeam.workflow import hot_draft
   try:
-    rec = hot_draft.derive(args.draft, engine=args.engine, out=args.out, routes=args.routes, main=args.main, k=args.k, budget_mib=args.budget_mib,
-                           measured=args.measured, arm=args.arm, margin_mib=args.margin_mib, build=args.build, acceptance=not args.no_acceptance)
+    from boltbeam.collectors import engine_builds
+    with engine_builds.for_command(args.engine, args.build):
+      rec = hot_draft.derive(args.draft, engine=args.engine, out=args.out, routes=args.routes, main=args.main, k=args.k, budget_mib=args.budget_mib,
+                             measured=args.measured, arm=args.arm, margin_mib=args.margin_mib, build=args.build, acceptance=not args.no_acceptance)
   except (Refused, OSError, ValueError, RuntimeError) as exc:  # RuntimeError: mtp.MtpRefused (no server, no head)
     print(json.dumps({"schema": hot_draft.SCHEMA, "kind": "error", "error": str(exc)}) if args.json else f"hot-draft refused: {exc}", file=out)
     return 1
@@ -27,7 +29,7 @@ def add(what) -> None:
   q.add_argument("--routes", help="the draft's route count the engine wrote (llama.cpp: LLAMA_DRAFT_ROUTE_COUNT=path); else captured with --main --k")
   q.add_argument("--main", help="the main model the draft drafts for: capture the route count and measure acceptance (full and trimmed) on real text")
   q.add_argument("--k", type=int, help="the draft count the server runs (--spec-draft-n-max), for the capture and acceptance")
-  q.add_argument("--build", help="the engine's server binary (default: found as other commands find it); the capture needs the route count switch in it")
+  q.add_argument("--build", help="the engine's server binary (default: the selected build, as the build line says (--build, the engine's variables, the current build, else PATH)); the capture needs the route count switch in it")
   q.add_argument("--budget-mib", type=float, help="measured MiB of GPU memory the draft's experts may take")
   q.add_argument("--measured", help="a session-ab record: the budget is an arm's lowest free memory less its run-to-run spread, plus its own draft's experts")
   q.add_argument("--arm", help="with --measured: the arm whose setup the copy will run in")

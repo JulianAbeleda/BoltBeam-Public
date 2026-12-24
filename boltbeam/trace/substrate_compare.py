@@ -287,19 +287,19 @@ def _fmt(value:Any) -> str:
   return f"{v:.3f}"
 
 
-def _resource_text(resources:dict[str, Any]) -> str:
+def _resource_text(resources:dict[str, Any], *, launch_geometry:bool = True) -> str:
   if not resources:
     return "missing"
   parts = []
-  if resources.get("workgroup"):
+  if launch_geometry and resources.get("workgroup"):
     parts.append("WG=" + "x".join(str(x) for x in resources["workgroup"]))
-  if resources.get("grid"):
+  if launch_geometry and resources.get("grid"):
     parts.append("grid=" + "x".join(str(x) for x in resources["grid"]))
   if resources.get("global_size"):
     parts.append("global=" + "x".join(str(x) for x in resources["global_size"]))
   if resources.get("local_size"):
     parts.append("local=" + "x".join(str(x) for x in resources["local_size"]))
-  if resources.get("workgroup_threads") is not None and not resources.get("workgroup"):
+  if resources.get("workgroup_threads") is not None and (not launch_geometry or not resources.get("workgroup")):
     parts.append(f"threads={resources['workgroup_threads']}")
   for key in ("lds_bytes", "scratch_bytes", "vgpr", "sgpr"):
     if resources.get(key) is not None:

@@ -29,7 +29,7 @@ from functools import lru_cache
 from typing import Any
 
 from boltbeam.runtime import bounded_compile
-from boltbeam.runtime.cuda_device import demangle, elf_symbols, kernel_candidates, kernel_name, match_symbol
+from boltbeam.runtime.cuda_device import demangle, elf_symbols, find_symbol, kernel_name
 from boltbeam.target import toolkits
 
 CLOCK = "HIP events (hipEventElapsedTime) around one launch"
@@ -349,19 +349,14 @@ class Hip:
 
   def pipeline(self, lib:int, name:str, constants:dict[int, tuple[str, int]] | None = None) -> dict[str, Any]:
     """The kernel by name: an extern "C" name as is, or a template instantiation by its demangled symbol, matched as
-    cuda_device.match_symbol does (a code object is an ELF like a cubin). HIP has no function constants."""
+    cuda_device.find_symbol does (a code object is an ELF like a cubin). HIP has no function constants."""
     if constants:
       raise ValueError("HIP kernels take no function constants; instantiate the template in the source")
     fn = self.driver.get_function(lib, name)
     symbol = {"mangled": name, "demangled": name}
     if fn is None:
       symbols = demangle(elf_symbols(self._modules.get(lib, b"")), shutil.which("llvm-cxxfilt") or shutil.which("c++filt"))
-      mangled = match_symbol(name, symbols)
-      fn = self.driver.get_function(lib, mangled) if mangled else None
-      if fn is None:
-        near = kernel_candidates(name, symbols)
-        raise RuntimeError(f"HIP module has no kernel {name!r}; " + (f"its kernels of that name: {near}" if near else
-                                                                     f"it has {sorted(symbols.values())[:8]}"))
+      fn = self.driver.get_function(lib, mangled := find_symbol("HIP", name, symbols))
       symbol = {"mangled": mangled, "demangled": kernel_name(symbols[mangled])}
     width = self._attribute(ATTRIBUTES["warp_size"])
     if not width: raise RuntimeError("HIP device did not report its wavefront size")

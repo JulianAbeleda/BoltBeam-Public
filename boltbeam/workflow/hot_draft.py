@@ -67,8 +67,8 @@ def budget_from_arm(record:str, arm:str, ad, per_bytes:int, margin_mib:float | N
   per_bytes each; their count from the record's file_facts, else the file)."""
   from boltbeam.collectors.replay import flag_value
   d = json.loads(pathlib.Path(record).expanduser().read_text())
-  if d.get("schema") != "boltbeam.session_ab.v1":
-    raise Refused(f"{record} is not a session-ab record")
+  if d.get("schema") != "boltbeam.session_ab.v1" or d["inputs"].get("count_only"):   # count-only: its gates were notes, its free memory no anchor
+    raise Refused(f"{record} is not a session-ab record with its timing gates" if d.get("schema") == "boltbeam.session_ab.v1" else f"{record} is not a session-ab record")
   a = next((x for x in d["inputs"]["arms"] if x["name"] == arm), None)
   if a is None:
     raise Refused(f"{record} has no arm {arm}; its arms: {', '.join(x['name'] for x in d['inputs']['arms'])}")

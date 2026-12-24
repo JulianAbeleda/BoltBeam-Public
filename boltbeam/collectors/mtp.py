@@ -26,6 +26,7 @@ from typing import Any, Callable
 
 from boltbeam.collectors import providers
 from boltbeam.core import draft_count
+from boltbeam.core.refused import owner_rows
 
 SCHEMA = "boltbeam.mtp_measurement.v3"  # v2: the long depth is real text (LONG); v3: its replies held to the loop statistic (guard). Older long depths are not read
 PROMPTS = pathlib.Path(__file__).resolve().parent.parent / "data" / "mtp_prompts.json"
@@ -54,7 +55,7 @@ class MtpRefused(RuntimeError):
 
 def engine(provider:str):
   """The module that measures MTP on this engine, as its row names it; None when the engine has none."""
-  name = (json.loads(TABLE.read_text())["engines"].get(provider) or {}).get("mtp")
+  name = (owner_rows(TABLE)["engines"].get(provider) or {}).get("mtp")
   return importlib.import_module(name) if name else None
 
 
@@ -275,7 +276,7 @@ def by_context(depths:dict[str, Any]) -> dict[float, dict[int, tuple]]:
 
 def sweep(run_k:Callable[[int], list[dict[str, Any]]], ks:list[int], *, model:str, backend:str, out:pathlib.Path,
           tokens:int, long_tokens:int, long_why:str, grow:bool, decode_speed:str,
-          admit:Callable[[int], str | None] | None = None) -> dict[str, Any]:
+          admit:Callable[[int], str | None] | None = None, served_setup:dict[str, Any] | None = None) -> dict[str, Any]:
   """Run k=0 then each k in `ks` through run_k (one engine start: its prompt rows and one {"engine"} row), then (grow)
   one k more while core/draft_count.sweep_next says a larger k could still win and admit (the engine's own fit at that
   k, when it has one) does not say why it cannot run; write and return the measurement. The
@@ -303,6 +304,8 @@ def sweep(run_k:Callable[[int], list[dict[str, Any]]], ks:list[int], *, model:st
     refs = [e.get("real_text") for e in engine_line]
     if not refs or None in refs or (ref and refs != [ref]):
       raise MtpRefused(f"k={k}: the driver did not say how diverse the real-text corpus is on this tokenizer, or said it differently from k=0's")
+    if engines and [e.get("allocation") for e in engine_line] != [engines[0].get("allocation")]:
+      raise MtpRefused(f"k={k}: the server allocation changed since k=0: not one measured setup")
     ref = refs[0]
     if said := guard(new, ref):
       raise MtpRefused(f"k={k}: " + "; ".join(said[:3]) + (f"; and {len(said) - 3} more" if len(said) > 3 else "") + f". Its logs are in {out}")
@@ -324,7 +327,7 @@ def sweep(run_k:Callable[[int], list[dict[str, Any]]], ks:list[int], *, model:st
   record = {"schema": SCHEMA, "model": model, "prompts": prompt_set(), "tokens": tokens, "long_tokens": long_tokens, "long_why": long_why,
             "long_text": {k: long[k] for k in ("path", "version", "sha256", "ids")} if long_tokens else None, "guard": {"rule": GUARD, "reference": ref, "notes": said_too,
                                                                                          "dropped": {f"{d} {p}": why for (p, d), why in dropped.items()}},
-            "size_check": size_check(summarize(rows)),
+            "size_check": size_check(summarize(rows)), "allocation": engines[0].get("allocation"), "served_setup": served_setup,
             "ks": sorted({r["k"] for r in rows}), "sweep": why, "engines": engines, "measured_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
             "decode_speed": decode_speed, "depths": summarize(rows), "rows": rows}
   (out / MEASUREMENT).write_text(json.dumps(record, indent=1))

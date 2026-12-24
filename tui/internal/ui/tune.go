@@ -156,7 +156,7 @@ func (m *Model) loadTune() tea.Cmd {
 // readTune reads the measure job and its whole log: the answer is one JSON object after the progress lines.
 func (m Model) readTune() tea.Cmd {
 	id := m.f.tuneID()
-	return m.readGPUJob(id, func(j *jobs.Job, tail []string) tea.Msg { return tuneJobMsg{id, j, tail} })
+	return m.readJob(id, 0, func(j *jobs.Job, tail []string) tea.Msg { return tuneJobMsg{id, j, tail} })
 }
 
 // startTune starts the measure job on a free GPU: every measured row, or just the knob named.
@@ -450,10 +450,7 @@ func hangHard(text string, indent, width int) string {
 func tuneProgress(f Facts, p *seam.TunePage, width int) string {
 	pr := seam.ReadProgress(f.Tune.Tail)
 	frac := pr.Fraction(clock().Sub(f.Tune.at).Seconds())
-	count := ""
-	if pr.Total > 0 {
-		count = fmt.Sprintf("%d of %d", min(pr.Done+1, pr.Total), pr.Total)
-	}
+	count := progressCount(pr, true)
 	now := p.Measure.Starting
 	if pr.Current != "" {
 		now = pr.Current

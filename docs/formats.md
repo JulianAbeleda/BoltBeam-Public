@@ -53,7 +53,9 @@ in that row's status.
 1. Add one row under its family, with its names, engines, block layout and bits.
 2. Set each component's status. `tests/test_formats.py` fails until every row
    names every component. `unaudited` is allowed for now, while the audit of the
-   vLLM, AWQ and GPTQ families lands. A refusal must carry words.
+   vLLM, AWQ and GPTQ families lands. A refusal must carry words. A refusal may hold `ops`: an op's own status
+   (`supported`, or `refuses` / `pending` with words), read by `formats.status(component, fmt, op=...)`. The search
+   covers IQ3_S expert matmuls with a device check pending, and refuses a dense IQ3_S matmul.
 3. Add the component work where a status is `supported`: a dequant function, a
    search capability, and so on.
 

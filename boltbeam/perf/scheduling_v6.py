@@ -1,10 +1,11 @@
 """Bounded grid-transfer correction for generated false branch/store sites."""
 from __future__ import annotations
 
-import json,os,pathlib,tempfile
+from pathlib import Path
 from dataclasses import dataclass
 from typing import Any, Mapping
 from boltbeam.artifacts.base import sha256_json
+from boltbeam.perf._freeze import freeze_prediction
 
 
 @dataclass(frozen=True)
@@ -47,19 +48,9 @@ def predict_scheduling_v6(base:Mapping[str,Any],model:SchedulingModelV6,*,candid
   return {**body,"prediction_id":sha256_json(body)}
 
 
-def freeze_scheduling_v6(prediction:Mapping[str,Any],output:str|pathlib.Path):
+def freeze_scheduling_v6(prediction:Mapping[str,Any],output:str|Path):
   if prediction.get("schema")!="boltbeam.mmq_prediction.v6" or prediction.get("candidate_timing_used") is not False or prediction.get("holdout_timing_used") is not False:raise ValueError("prediction is not holdout-clean")
-  body={"schema":"boltbeam.mmq_prediction_freeze.v6","prediction":dict(prediction),"frozen_before_device_holdout_read":True};out={**body,"freeze_id":sha256_json(body)};path=pathlib.Path(output)
-  if path.exists():raise FileExistsError(path)
-  fd,tmp=tempfile.mkstemp(prefix=f".{path.name}.",dir=path.parent)
-  try:
-    with os.fdopen(fd,"w") as f:json.dump(out,f,indent=2,sort_keys=True);f.write("\n")
-    os.replace(tmp,path)
-  except Exception:
-    try:os.unlink(tmp)
-    except FileNotFoundError:pass
-    raise
-  return out
+  return freeze_prediction(prediction, output, "boltbeam.mmq_prediction_freeze.v6", "frozen_before_device_holdout_read")
 
 
 __all__=["SchedulingModelV6","fit_scheduling_v6","freeze_scheduling_v6","predict_scheduling_v6"]

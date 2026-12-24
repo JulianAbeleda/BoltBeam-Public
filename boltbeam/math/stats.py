@@ -54,11 +54,51 @@ def welch_differs(a:list[float], b:list[float], floor:float = 0.0, level:float =
   return d > t_quantile(0.5 + level / 2, max(1, int(df))) * math.sqrt(va + vb) and d > floor
 
 
+MAD_SIGMA = 1.4826  # a normal sample's sigma over its median absolute deviation
+
+
 def outlier_bound(xs:list[float], family:float = 0.05, resolution:float = 0.0) -> float | None:
   """The value above which one of len(xs) samples is an outlier at the family-wise level: the median plus the
   normal quantile for family / n times the MAD's sigma (never under the measure's resolution)."""
   if len(xs) < 3:
     return None
   med = statistics.median(xs)
-  sigma = max(1.4826 * statistics.median(abs(x - med) for x in xs), resolution)
+  sigma = max(MAD_SIGMA * statistics.median(abs(x - med) for x in xs), resolution)
   return med + statistics.NormalDist().inv_cdf(1 - family / len(xs)) * sigma
+
+
+@functools.lru_cache(maxsize=None)
+def bias_shift(alpha:float, alpha_max:float) -> float:
+  """The shift c (in standard errors) at which a two-sided normal test at level alpha rejects a true null with
+  probability alpha_max: P(|Z + c| > z) = alpha_max, z its 1 - alpha/2 quantile. A bias of at most c SE raises the
+  test's false-positive rate from alpha to at most alpha_max (bisection: the rate rises with c)."""
+  nd = statistics.NormalDist()
+  z = nd.inv_cdf(1 - alpha / 2)
+  rate = lambda c: (1 - nd.cdf(z - c)) + nd.cdf(-z - c)  # noqa: E731
+  lo, hi = 0.0, 10.0
+  for _ in range(80):
+    mid = (lo + hi) / 2
+    lo, hi = (mid, hi) if rate(mid) < alpha_max else (lo, mid)
+  return (lo + hi) / 2
+
+
+def median_ci(xs:list[float], level:float = 0.95) -> dict[str, float | int] | None:
+  """A sample's median and its distribution-free interval: the order statistics x(k) and x(n+1-k), k the largest with
+  P(Binomial(n, 1/2) < k) <= (1 - level) / 2 (at least `level` coverage whatever the distribution: bursty idle CPU is not
+  normal). With too few samples for any such k, the sample's range. None without samples."""
+  if not xs:
+    return None
+  s, n = sorted(xs), len(xs)
+  tail, k, cdf = (1 - level) / 2, 0, 0.0
+  while k < n // 2 and (nxt := cdf + math.comb(n, k) / 2 ** n) <= tail:   # nxt = P(B <= k)
+    cdf, k = nxt, k + 1
+  lo, hi = (s[k - 1], s[n - k]) if k else (s[0], s[-1])
+  return {"median": statistics.median(s), "lo": lo, "hi": hi, "n": n}
+
+
+def wilson(k:int, n:int, level:float = 0.95) -> tuple[float, float]:
+  """The Wilson score interval of a rate k/n at a two-sided level."""
+  z = statistics.NormalDist().inv_cdf(0.5 + level / 2)
+  p, d = k / n, 1 + z * z / n
+  c, h = (p + z * z / (2 * n)) / d, z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d
+  return max(0.0, c - h), min(1.0, c + h)

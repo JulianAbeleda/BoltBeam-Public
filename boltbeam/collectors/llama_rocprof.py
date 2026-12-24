@@ -61,12 +61,20 @@ def _resolve(args:argparse.Namespace) -> LlamaRocprofCapture:
     out=out,
     trace_dir=trace_dir,
     prefix=args.prefix or f"{model_id}_{'tg' if workload == 'decode' else 'pp'}{args.context}",
-    llama_bench=args.llama_bench,
+    llama_bench=_bench(args.llama_bench),
     rocprofv3=args.rocprofv3,
     weight_inventory=weight_inventory,
     provider_id=args.provider_id,
     peak_gbs=args.peak_gbs,
   )
+
+
+def _bench(given:str) -> str:
+  """The llama-bench traced: the path given, else the selected build's (engine_builds.selected); never PATH's."""
+  from boltbeam.collectors import llama_bench_decode as lbd
+  if (got := lbd.find(given)) is None:
+    raise FileNotFoundError(lbd.available() or f"llama-bench was not found: {given}")
+  return got
 
 
 def capture_llama_rocprof(cfg:LlamaRocprofCapture) -> dict[str, Any]:
@@ -82,8 +90,10 @@ def capture_llama_rocprof(cfg:LlamaRocprofCapture) -> dict[str, Any]:
     "-d", str(cfg.trace_dir), "-o", cfg.prefix, "--", cfg.llama_bench,
     "-m", cfg.model, "-ngl", "99", *workload_args, "-r", "1", "-o", "json",
   ]
+  from boltbeam.collectors.llama_bench_decode import launch_env
+  import os
   with bench_json.open("w") as f:
-    proc = subprocess.run(cmd, stdout=f)
+    proc = subprocess.run(cmd, stdout=f, env={**os.environ, **launch_env(cfg.llama_bench)})
   if proc.returncode != 0:
     return {
       "schema": SCHEMA_TIMING_TRACE,

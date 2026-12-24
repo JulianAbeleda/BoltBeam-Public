@@ -9,10 +9,11 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from boltbeam.artifacts.run_io import read_json, write_json
+from boltbeam.core.refused import owner_rows
 
 TRACE_ENV = "LLAMA_MOE_CACHE_TRACE"  # llama.cpp's routing trace, for a simulator of the cache; recorded when set, never read as a rate
 # the stats the cache logs at exit (-lv 4): the pattern is its audit_flags row's (data/engine_knobs.json), read here for the decode batches' line
-DECODE_STATS = re.compile(next(r["log"]["hits"] for r in read_json(pathlib.Path(__file__).resolve().parents[1] / "data" / "engine_knobs.json")["audit_flags"] if r.get("role") == "expert_cache"))
+DECODE_STATS = re.compile(next(r["log"]["hits"] for r in owner_rows(pathlib.Path(__file__).resolve().parents[1] / "data" / "engine_knobs.json")["audit_flags"] if r.get("role") == "expert_cache"))
 
 
 def moe_cache_hit_rate(log:str) -> float | None:

@@ -1,6 +1,6 @@
 {
  "schema": "boltbeam.host_functions.v1",
- "about": "The engine functions the host-function timer can time (collectors/host_functions.py reads it), keyed by engine and release: a release whose symbols moved gets its own row. functions: symbol (as the build exports it; C++ names are mangled) and label (the name the records and the audit carry; two symbols may share one); off: why a function is listed but not timed (it would fill the record buffer); note: what a reader should know. A symbol a build does not have, or that no library reaches through a dynamic symbol, is named at launch with the reason and left out. scope: the label whose calls cut the steps and tell the engine's contexts apart by first argument; names, rarest caller first (the model's own context runs once a step, a draft's several times), and a step is one call on the first. start: the label a turn's decode starts at (the prompt pass before it is not decode). device_wait: labels whose own time is the thread waiting for the device, reported apart from host time. op: the step-operation class of the function's own work (data/step_ops.json; workflow/step_placement reads it): where that work may run.",
+ "about": "The engine functions the host-function timer can time (collectors/host_functions.py reads it), keyed by engine and release: a release whose symbols moved gets its own row. functions: symbol (as the build exports it; C++ names are mangled) and label (the name the records and the audit carry; two symbols may share one); off: why a function is listed but not timed (it would fill the record buffer); note: what a reader should know. A symbol a build does not have, or that no library reaches through a dynamic symbol, is named at launch with the reason and left out. scope: the label whose calls cut the steps and tell the engine's contexts apart by first argument; names, rarest caller first (the model's own context runs once a step, a draft's several times), and a step is one call on the first. start: the label a turn's decode starts at (the prompt pass before it is not decode). device_wait: labels whose own time is the thread waiting for the device, reported apart from host time. op: the step-operation class of the function's own work (data/step_ops.json; workflow/step_placement reads it): where that work may run. also: the release a row extends (its keys and functions, the row's own over them). prompt.scope: the label called once a prompt ubatch; its first call in a turn starts the turn's prompt window, the decode's start ends it (collectors/host_functions.prompt_fold).",
  "engines": {
   "llama.cpp": {
    "v1.0.0": {
@@ -120,6 +120,58 @@
       "off": "about 640 calls a step: 4.7M of the 8.4M records that filled the buffer at 71k of a 128k session (idle-growth-20261114 SS)"
      },
      {"symbol": "_ZN15llama_moe_cache4copyEP12ggml_backendPK11ggml_tensorPS2_P11ggml_cgraph", "label": "moe_copy", "op": "expert_slot_lookup"}
+    ]
+   },
+   "8e23278c7": {
+    "also": "v1.0.0",
+    "evidence": "llama.cpp master 8e23278c7 (the tile-q8c-20261129 build of it): every v1.0.0 symbol is defined in its libraries but set_input_kpool's second signature and kpool_fill (k-pool patch builds only); the rows below are its own, each defined (nm -D) and reached through a dynamic symbol (readelf -r: a PLT slot, or a vtable slot for the set_input overrides). Named by the inkling-reaudit-20261129 gap investigation (03-gap-investigation.md, GAP 2): the draft -> verify host gap's dense mask and relative-position fills, O(n_kv x n_tokens): src/llama-kv-cache.cpp:1903 (set_input_attn_mask, the v1.0.0 symbol), :2126-2138 (set_input_relative_pos), src/llama-graph.cpp:1440-1484 (llm_graph_input_mem_hybrid_iswa_rel::set_input)",
+    "functions": [
+     {"symbol": "_ZNK14llama_kv_cache22set_input_relative_posEP11ggml_tensorPK12llama_ubatchj", "label": "kv_relative_pos", "op": "step_inputs"},
+     {"symbol": "_ZNK22llama_kv_cache_context22set_input_relative_posEP11ggml_tensorPK12llama_ubatchj", "label": "kvctx_relative_pos", "op": "step_inputs"},
+     {"symbol": "_ZN35llm_graph_input_mem_hybrid_iswa_rel9set_inputEPK12llama_ubatch", "label": "inp_mem_hybrid_iswa_rel_set", "op": "step_inputs"},
+     {"symbol": "_ZN31llm_graph_input_mem_hybrid_iswa9set_inputEPK12llama_ubatch", "label": "inp_mem_hybrid_iswa_set", "op": "step_inputs"},
+     {"symbol": "_ZN28llm_graph_input_attn_kv_iswa9set_inputEPK12llama_ubatch", "label": "inp_attn_kv_iswa_set", "op": "step_inputs"}
+    ]
+   },
+   "qwen4-int-1218": {
+    "also": "v1.0.0",
+    "evidence": "our Qwen4 port, local/qwen4-int 7b8df13c90 (build cx-int-build-1218: libllama, libllama-common and libllama-server-impl shared): the fixed program's window (src/llama-fixed-graph.cpp run: memory apply, set_inputs into the key's pinned twin, one region copy, the backend's fixed compute and its graph launch), the k-pool difference-only fill it calls (src/llama-memory-hybrid-idx.cpp set_input_kpool_incr, src/llama-kpool-incr.cpp apply), the PLE row prefetch (src/llama-model.cpp), the verify-picks accept (common/sampling.cpp) and the early draft launch (common/speculative.cpp). Each defined (nm -D) and reached through a dynamic symbol (boltbeam host-timer on that build). Named by agent-devloop (qwen4-transfer-20261217): FXA's drafter-end -> verify-start gap, 2.094 of its 2.830 ms GPU idle a cycle (session-map --out: pairs_ms concat_cont -> scale_f32), is host work that v1.0.0 cannot split below ctx_decode@tgt",
+    "functions": [
+     {"symbol": "_ZN17llama_fixed_graph3runERK12llama_ubatchiP22llama_memory_context_iRbR11ggml_status", "label": "fixed_run", "op": "graph_launch"},
+     {"symbol": "_ZNK31llama_memory_hybrid_idx_context20set_input_kpool_incrEP11ggml_tensorS1_S1_S1_S1_S1_PK12llama_ubatchS1_R22llama_kpool_incr_state", "label": "set_input_kpool_incr", "op": "step_inputs"},
+     {"symbol": "_Z22llama_kpool_incr_applyR22llama_kpool_incr_stateRK21llama_kpool_incr_viewjPiS4_Pvmjj", "label": "kpool_incr_apply", "op": "step_inputs"},
+     {"symbol": "_Z25llama_prefetch_rows_asyncPK11ggml_tensorPKimi", "label": "ple_prefetch_async", "op": "step_inputs"},
+     {"symbol": "_Z40common_sampler_sample_and_accept_n_picksP14common_samplerP13llama_contextRKSt6vectorIiSaIiEES7_PKfibR25common_verify_picks_stats", "label": "sample_accept_n_picks", "op": "accept_compare"},
+     {"symbol": "_Z31common_speculative_draft_launchP18common_speculative", "label": "spec_draft_launch", "op": "bookkeeping"},
+     {"symbol": "_Z31ggml_backend_cuda_fixed_computeP12ggml_backendP11ggml_cgraphmi", "label": "fixed_compute", "op": "graph_launch"},
+     {"symbol": "_Z36ggml_cuda_graph_evaluate_and_captureP25ggml_backend_cuda_contextP11ggml_cgraphbbPKvP15ggml_cuda_graphiPN17ggml_ext_frontier10evaluationE", "label": "cuda_eval_nodes", "op": "graph_launch"},
+     {"symbol": "ggml_backend_tensor_set_async", "label": "tensor_set_async", "op": "step_inputs"},
+     {"symbol": "ggml_backend_event_synchronize", "label": "event_sync", "op": "sync_read"}
+    ],
+    "device_wait": ["sched_synchronize", "event_sync"]
+   },
+   "qwen4-prompt-1218": {
+    "also": "qwen4-int-1218",
+    "prompt": {"scope": "process_ubatch"},
+    "device_wait": ["sched_synchronize", "event_sync", "backend_synchronize"],
+    "evidence": "the prompt phase of our Qwen4 port (build cx-host-build-kl-1218 of cx-host-kl-1218 4be543ecdb; the same symbols in cx-int-build-1218): a ubatch is one llama_context::process_ubatch call (this build's signature, with its trailing bool; v1.0.0's is not in it), and the prompt window runs from the turn's first one to its decode's start. Each symbol copied from `boltbeam host-timer <build>/bin/llama-server --release qwen4-int-1218 --candidates REGEX` (defined, reached through a dynamic symbol), none typed: the graph build/reuse path (graph_compute, sched_graph_realloc, the graph cache's find/restore/commit, build_inp_ple / build_inp_kpool, the scheduler's split and allocator), the PLE inputs (the predecessor tokens, the row prefetch and its madvise), the async input copies, the CPU backend's compute (a host-held table's rows), and the device waits. Named by agent-prefill-hf (qwen4-transfer-20261217): the cold 257K prompt's ~20 s of host time with no CUDA call in flight, which v1.0.0 cannot split per ubatch",
+    "functions": [
+     {"symbol": "_ZN13llama_context14process_ubatchERK12llama_ubatch14llm_graph_typeP22llama_memory_context_iR11ggml_statusb", "label": "process_ubatch", "op": "bookkeeping"},
+     {"symbol": "_ZN13llama_context13graph_computeEP11ggml_cgraphbP23ggml_backend_sched_plan", "label": "graph_compute", "op": "graph_launch"},
+     {"symbol": "_ZN13llama_context19sched_graph_reallocEP18ggml_backend_schedP11ggml_cgraphbbPv", "label": "sched_graph_realloc", "op": "graph_build"},
+     {"symbol": "_ZN15llm_graph_cache4findE16llm_graph_params", "label": "graph_cache_find", "op": "graph_build"},
+     {"symbol": "_ZN15llm_graph_cache7restoreEP16llm_graph_resultP18ggml_backend_sched", "label": "graph_cache_restore", "op": "graph_build"},
+     {"symbol": "_ZN15llm_graph_cache6commitEP16llm_graph_resultiiP18ggml_backend_schedi", "label": "graph_cache_commit", "op": "graph_build"},
+     {"symbol": "_ZN20llama_model_qwen4exp5graph13build_inp_pleEPK31llama_memory_hybrid_idx_context", "label": "build_inp_ple", "op": "graph_build"},
+     {"symbol": "_ZN20llama_model_qwen4exp5graph15build_inp_kpoolEPK31llama_memory_hybrid_idx_context", "label": "build_inp_kpool", "op": "graph_build"},
+     {"symbol": "ggml_backend_sched_split_graph", "label": "sched_split_graph", "op": "graph_build"},
+     {"symbol": "ggml_gallocr_alloc_graph", "label": "gallocr_alloc_graph", "op": "graph_build"},
+     {"symbol": "_ZNK22llama_kv_cache_context15get_prev_tokensERK12llama_ubatchjRSt6vectorIiSaIiEE", "label": "ple_prev_tokens", "op": "step_inputs"},
+     {"symbol": "_Z19llama_prefetch_rowsPK11ggml_tensorPKim", "label": "ple_prefetch", "op": "step_inputs"},
+     {"symbol": "_Z14llama_prefetchSt6vectorI18llama_memory_rangeSaIS0_EE", "label": "prefetch_advise", "op": "step_inputs"},
+     {"symbol": "ggml_backend_tensor_copy_async", "label": "tensor_copy_async", "op": "step_inputs"},
+     {"symbol": "ggml_graph_compute", "label": "cpu_graph_compute", "op": "graph_launch"},
+     {"symbol": "ggml_backend_synchronize", "label": "backend_synchronize", "op": "sync_read"}
     ]
    }
   }

@@ -353,7 +353,7 @@ def sessions(records:list[dict[str, Any]], spend:dict[str, Any], ad, model:str, 
   against an unread base)."""
   out = []
   for d in records:
-    if d.get("schema") != "boltbeam.session_ab.v1":
+    if d.get("schema") != "boltbeam.session_ab.v1" or d["inputs"].get("count_only"):   # a count-only run's gates were notes: no anchor
       continue
     inp = d["inputs"]
     argv, env = [str(x) for x in inp["server_argv"]], dict(inp.get("server_env") or {})
@@ -637,13 +637,14 @@ def probe_fall(records:list[dict[str, Any]], model:str, context:int | None, spen
   """The most a session took below the free memory at load, over the load probes of this model at this context that
   ran their session (free at ready less its lowest after ready: a dip while loading is not the session's), plus how much lower a full session went than a probe's short one
   (gap: probe_gap): what tune's memory fit keeps free for a session when no run of its own setup was read. None: no such probe."""
-  got = [(d["free_ready_mib"] - d.get("free_min_after_ready_mib", d["free_min_mib"]), d.get("name")) for d in records if d.get("schema") == PROBE and d["loaded"] and d["session"]
+  got = [(d["free_ready_mib"] - d.get("free_min_after_ready_mib", d["free_min_mib"]), d.get("name"), d.get("turns_free") or []) for d in records if d.get("schema") == PROBE and d["loaded"] and d["session"]
          and d.get("free_ready_mib") is not None and model_of(d) == pathlib.Path(model).name
          and context is not None and str(flag_value([str(x) for x in d["argv"]], tuple(spend["context_flags"]))) == str(context)]
   if not got:
     return None
-  mib, name = max(got)
-  return {"bytes": max(mib, 0) * MiB + gap, "where": f"the most of {len(got)} load probes at this context ({name})"
+  mib, name, turns = max(got, key=lambda g: (g[0], str(g[1])))
+  return {"bytes": max(mib, 0) * MiB + gap, "where": f"the most of {len(got)} load probes at this context ({name}: " + (  # how far its short session reached, said
+          f"{len(turns)} turns, to {max(t.get('prompt_tokens', 0) + t.get('predicted_n', 0) for t in turns):,} of {context:,} tokens)" if turns else "its turns not recorded)")
           + (f", plus {gap / MiB:,.0f} MiB a full session went below a probe's short one" if gap else "")}
 
 
@@ -854,7 +855,7 @@ def plan(f:dict[str, Any], engine:str, tab:dict[str, Any], *, model:str, records
     elif row["fits"]:
       row["projection"] = project_any(spend, cfg, fit, base, us, others) if cells == base["scope"]["context"] else {"unmeasured": ["context"]}
     out.append(row)
-  held, every_n = _held_off(spend, out), len(out)
+  (held, kept), every_n = _held_off(spend, out), len(out)
   out = [r for r in out if id(r) not in held]
   for r in spend["rows"]:  # a row on in any fitting combination: the switch it must run with is set by tune's command too
     if r.get("with") and any(x.get("fits") and x["values"].get(r["name"]) not in (None, (r.get("read") or {}).get("default")) for x in out):
@@ -869,7 +870,7 @@ def plan(f:dict[str, Any], engine:str, tab:dict[str, Any], *, model:str, records
   return {"context": context, "measured_context": base["scope"]["context"], "margin": margin, "machines": machines,
           "base": {"name": ref["base"], "config": {n: base["config"][n] for n in names}, "metrics": base["metrics"], "where": ref["scope"]["path"], "sink": base["config"].get("_sink") or 0,
                    "turns": list(ref["scope"]["turns"])},
-          "ranked": ranked, "unmeasured_fits": unranked, "combinations": every_n, "held_off": len(held), "errors": [r for r in out if r.get("why")][:3],
+          "ranked": ranked, "unmeasured_fits": unranked, "combinations": every_n, "held_off": len(held), "kept_unmeasured_off": kept, "errors": [r for r in out if r.get("why")][:3],
           "pending": pending(spend, features, f, base["config"], context or base["scope"]["context"], allowed, at_),
           "unread": unread, "probes": {"gap": gap, "anchors": sum(1 for p in probed if p.get("loaded")), "failed": len(failed), "skipped": [p["skipped"] for p in probed if "skipped" in p]},
           "units": [{k: u[k] for k in ("rows", "metric", "value", "where")} for u in us]}
@@ -943,19 +944,23 @@ def _derive(spend:dict[str, Any], row:dict[str, Any], cfg:dict[str, Any], anchor
   return max(lo_v, min(top, int(lo_v + lo / per) // step * step)) if per > 0 and lo > 0 else lo_v
 
 
-def _held_off(spend:dict[str, Any], out:list[dict[str, Any]]) -> set[int]:
+def _held_off(spend:dict[str, Any], out:list[dict[str, Any]]) -> tuple[set[int], int]:
   """The combinations an only_where_default_fails row holds off: a value other than its read default where the same
-  combination at the default fits (it frees memory nothing needs and costs time)."""
-  held = set()
+  combination at the default fits and is ranked (it frees memory nothing needs and costs time). Where that twin fits
+  but has no measured cost (no unit ran it), the combination is kept, never left with nothing ranked; their count."""
+  held, kept = set(), 0
   for r in (r for r in spend["rows"] if r.get("only_where_default_fails")):
     n, d = r["name"], (r.get("read") or {}).get("default")
     key = lambda x: tuple(sorted((k, str(v)) for k, v in x["values"].items() if k != n))  # noqa: E731
-    fits: dict[tuple, int] = {}
+    fits: dict[tuple, tuple[int, bool]] = {}
     for x in out:
       if x["values"].get(n) == d and x["fits"]:
-        fits[key(x)] = max(fits.get(key(x), 0), x["context"])
-    held |= {id(x) for x in out if x["values"].get(n) != d and not x.get("why") and fits.get(key(x), -1) >= x["context"]}  # its twin holds as much context
-  return held
+        c, timed = fits.get(key(x), (0, False))
+        fits[key(x)] = (max(c, x["context"]), timed or "seconds" in (x.get("projection") or {}))
+    twin = [(x, fits[key(x)][1]) for x in out if x["values"].get(n) != d and not x.get("why") and fits.get(key(x), (-1, False))[0] >= x["context"]]  # its twin holds as much context
+    held |= {id(x) for x, timed in twin if timed}
+    kept += sum(not timed for _, timed in twin)
+  return held, kept
 
 
 def pending(spend:dict[str, Any], features:set[str], f:dict[str, Any], base:dict[str, Any], context:int, allowed:set[str], at_:tuple) -> list[dict[str, Any]]:
@@ -1058,6 +1063,8 @@ def words(p:dict[str, Any], spend:dict[str, Any]) -> list[str]:
     out.append(w["none_ranked"].format(context=ctx))
   if p.get("held_off"):
     out.append(w["held_off"].format(n=p["held_off"], rows=", ".join(r["name"] for r in spend["rows"] if r.get("only_where_default_fails"))))
+  if p.get("kept_unmeasured_off"):
+    out.append(w["kept_unmeasured_off"].format(n=p["kept_unmeasured_off"], rows=", ".join(r["name"] for r in spend["rows"] if r.get("only_where_default_fails"))))
   if un := p["unmeasured_fits"]:
     items = [w["unranked_item"].format(config=label(r["values"], spend, None, r.get("placed")), free=r["free"] / MiB, sink=sink(r),
                                        ctx="" if p["context"] else w["ctx"].format(cells=r["context"])) for r in un[:3]]

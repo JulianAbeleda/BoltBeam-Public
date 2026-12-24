@@ -1,21 +1,174 @@
 {
   "schema": "boltbeam.engine_adapters.v1",
+  "owner_rows": {"file": "engine_adapters_owner.json", "why": "an owner-only engine's adapter row and owner-only census rows", "keys": [["engines", "sha256:8bb8b70b52b86e7baa64d76db46e8ff639b50439bc3733eed2a1c83f7e2017d9"], ["engines", "llama.cpp", "hand_catalog"], ["engines", "llama.cpp", "census_ops"]]},
   "about": "The module that implements each engine's part, by engine, kept apart from engine_knobs.json so a reader of the knob rows does not load the adapters. adapter: the module workflow/tune.py loads (tune.table merges it into engines.<E>) to read that engine's build, supply its facts, run its measured points and write its command. mtp: the module collectors/mtp.py loads to measure the engine's multi-token prediction. build: the engine's one build resolver (module:function, a build given as any of its programs -> the program a run starts; none given -> the one found), which tune, Measure MTP (--build) and session-ab (the server command's program and an arm's) all go through; an engine with none runs a program as it is given. out_of_memory: the engine's own words when a GPU allocation fails, a regular expression over its log, read only where no structured signal says why a process failed (its exit status says that it failed, not why): load-probe's out-of-memory label and the llama-server driver's reason. fit_words: llama.cpp's own words for its -fit outcome (common/fit.cpp), which it says only in its log, read by the llama-server driver's fit probe. version_words: vLLM's build in a retained log, for evidence recorded before replay read its /version. Each is tested against the pinned engine's source (tests/test_load_probe.py).",
   "engines": {
     "llama.cpp": {
+      "checker_evidence": {
+        "stock_windows":[{"ops":["GGML_OP_SCALE","GGML_UNARY_OP_TANH","GGML_OP_SCALE"],"symbol":"softcap_f32"}],
+        "fused_references": [
+          {"family":"prompt_short_conv","prefix":["GGML_OP_RESHAPE","GGML_OP_TRANSPOSE","GGML_OP_CONCAT"],
+           "operation":"GGML_OP_SSM_CONV","symbol":"short_conv_f32"}
+        ],
+        "device_switch": "GGML_CUDA_EXT_KERNELS_CHECK_DEVICE", "verdict_switch": "GGML_CUDA_EXT_KERNELS_CHECK_VERDICT",
+        "check_period": 256,
+        "verdict_line": "GGML_CUDA_EXT_CHECK_VERDICT ([^\\n]*)",
+        "verdict_end": "GGML_CUDA_EXT_CHECK_VERDICT_END ([^\\n]*)",
+        "coverage_switch": "GGML_CUDA_EXT_KERNELS_CHECK_COVERAGE",
+        "coverage_line": "GGML_CUDA_EXT_CHECK_COVERAGE ([^\\n]*)",
+        "coverage_end": "GGML_CUDA_EXT_CHECK_COVERAGE_END ([^\\n]*)",
+        "qualified": [{"k": 514, "cuts": [65536, 131072, 196608], "rule": "entry_depth_band", "files": {"llama-server": "c510f438dbfa8ea899626034afdcbc3ab09c02edb358a8c3f1417668ca964834", "libggml-cuda.so": "8385b5af9a291c0811f9d1a631b47a41d6f8d2b99645dac050abd70a981c28e8", "libggml-base.so": "e25d2fb7f9ee6151990c459941c57d7f86c6ffbdb8693ddee1230eac616d36a7", "../ggml/src/ggml-version.h": "8d8106b5baf1e1d5e353dc7ef425bddd4a48cbe4b99c2bb942a79a319c9173a6"}, "evidence": "CX-FAST-EXACT-01/E2direct/section5-01.json sha256 82d9584d648df16abb71bec399f81a7050e040055711bbeb0b34b3ae9ffd8dc7"}],
+        "flip_switch": "GGML_CUDA_EXT_KERNELS_CHECK_TEST_FLIP"
+      },
       "adapter": "boltbeam.workflow.tune_llama_cpp",
       "mtp": "boltbeam.collectors.llama_mtp",
-      "build": "boltbeam.collectors.llama_server_decode:server",
+      "mtp_validation": {"identity": {"count": ["--spec-draft-n-max"], "type": ["--spec-type"], "slots": ["-np", "--parallel"], "draft_k": ["-ctkd", "--cache-type-k-draft"], "draft_v": ["-ctvd", "--cache-type-v-draft"]}, "capabilities": {"live_mtp_divergence": null}},
+      "load_fix": "-lm dio", "load_fix_why": "the flag session-ab names when a timing arm read file pages back after reclaim: llama.cpp maps the model files by default (-lm auto, common/arg.cpp:2666); -lm dio reads them into buffers (an owner run 09: 5.3 GiB held, valid)",
+      "split_files": {"pattern": "(?P<stem>.*)-(?P<i>\\d{5})-of-(?P<n>\\d{5})(?P<ext>\\.gguf)", "why": "llama.cpp loads every part of a split GGUF from the first part's name (gguf-split: NAME-00001-of-0000N.gguf); session-ab's cold page-cache step drops them all"},
+      "build": "boltbeam.collectors.llama_server_decode:server", "build_env": "boltbeam.collectors.llama_server_decode:build_env",
       "probe_log": {"where": "load-probe reads the server's buffer sizes (model, context, compute) from its log, which llama-server prints only at log level 4 (trace) and above (the library's INFO lines, among them the KV, output and compute buffer sizes, log at level 4: common/log.cpp:551 at b12521): -lv, --verbosity, --log-verbosity N (default 3; common/arg.cpp, the b12521 build's --help: 0 generic, 1 error, 2 warning, 3 info, 4 trace, 5 debug); -v/--verbose logs everything. A command or environment that sets a level keeps its own",
                     "argv": ["-lv", "4"], "given": ["-lv", "--verbosity", "--log-verbosity", "-v", "--verbose", "--log-verbose"], "env": ["LLAMA_ARG_LOG_VERBOSITY"]},
-      "switch_log": {"where": "a mod's switch that its code turns off at load says so in the server log: '<function>: LLAMA_IDX_POOLED ignored: needs ... one sequence ...' (llama-memory-hybrid-idx.cpp:142, :617; llama-kv-stream.cpp:37-41 at b12521 + the modules)",
+      "request_log": {"eval_time": "print_timing:.*task (?P<task>\\d+) \\|\\s+(?P<prompt>prompt )?eval time =\\s*(?P<ms>[0-9.]+) ms /\\s*(?P<tokens>\\d+) tokens? \\(\\s*(?P<unit>[0-9.]+) ms per token,\\s*(?P<rate>[0-9.]+) tokens per second\\)", "where": "session-map's time to first token reads one request's own server lines between the client's last request byte and the first GPU call: the trace and the log share no clock, so only the spans between these marks are read, and the rest of that host span stays one part. Lines at -lv 4 (the probe_log level: SRV_TRC and SLT_TRC), each stamped M.s.ms.us since the log's start, at the line's enqueue (common/log.cpp:128-134, :292). Read at build 12902 (8e23278c7 + the absorb tree a8476cb10, tools/server): the chat route parses the body and applies the chat template (server-context.cpp:6412-6421 oaicompat_chat_params_parse) BEFORE handle_completions_impl's set_req, which logs the stream-session line (server-stream.cpp:599 via :611-614, called at server-context.cpp:5710); then tokenize_input_prompts (:5744), the task's params and the post to the queue (the host module's ttft-marks lines after each, -lv 4, where the build has them; a mark absent from the log is listed as missing and its span joins the next); the main loop selects the slot (server-slot-sched.cpp:419, after the 'checking sim' line), launches it (server-context.cpp:2344) and logs the new prompt (:4282) before the prompt-cache checkpoint lookup", "stamp": "^(?P<min>\\d+)\\.(?P<s>\\d{2})\\.(?P<ms>\\d{3})\\.(?P<us>\\d{3}) ", "turn": "new prompt, n_ctx_slot = \\d+, n_keep = \\d+, task\\.n_tokens = (?P<tokens>\\d+)", "marks": [{"name": "handler", "line": "server_strea: conv_id=", "means": "the completion handler's start (stream-session line), after the body parse and the chat template"}, {"name": "tokenized", "line": "ttft mark: prompt tokenized", "means": "tokenize the templated prompt (tokenize_input_prompts; the host module's ttft-marks line, arkey_ie_mods 8e23278c7 / port tree absorb-R-ttft)"}, {"name": "posted", "line": "ttft mark: prompt task posted", "means": "the task's params (eval_llama_cmpl_schema) and the post to the queue"}, {"name": "slot", "line": "selected slot by", "means": "the queue wait and the slot's prefix match (a log without the ttft-marks lines: tokenize, params, queue and prefix match as one part)"}, {"name": "new prompt", "line": "new prompt, n_ctx_slot =", "means": "the slot's launch: sampler chain and params"}]},
+      "spec_stats_log": {"where": "the speculative sources' own counts, cumulative over the server's life and printed for each source after each request's timings (common/speculative.cpp:3718-3758 common_speculative_print_stats, called at tools/server/server-context.cpp:824; a trace line, printed at -lv 4 and above, common/log.h:25 LOG_LEVEL_TRACE): calls g, the source's draft calls (a model source runs one forward a call, common/speculative.cpp:3587-3592; a source is called only when every one before it gave no draft, :3634-3637), drafts and tokens it gave, tokens accepted. llama.cpp master 8e23278c7. collectors/session_ab.draft_sources joins them to the turns by count", "level": 4,
+                         "line": "statistics\\s+(?P<type>\\S+): #calls\\(b,g,a\\) =\\s*\\d+\\s+(?P<calls>\\d+)\\s+\\d+, #gen drafts =\\s*(?P<drafts>\\d+), #acc drafts =\\s*\\d+, #gen tokens =\\s*(?P<tokens>\\d+), #acc tokens =\\s*(?P<accepted>\\d+)"},
+      "context_full": {"where": "a prompt that does not fit the context is refused with HTTP 400 and this error type (tools/server/server-common.cpp, ERROR_TYPE_EXCEED_CONTEXT_SIZE; raised in server-context.cpp where the prompt is at least n_ctx tokens)", "refused": "exceed_context_size_error"},
+      "switch_log": {"where": "a mod's switch that its code turns off at load says so in the server log: '<function>: LLAMA_IDX_POOLED ignored: needs ... one sequence ...' (llama-memory-hybrid-idx.cpp:142, :617; llama-kv-stream.cpp:37-41 at b12521 + the modules)", "pieces": {"line": "(?m)engagement: report=(?P<report>\\d+) piece=(?P<piece>[a-z0-9_.]+) unit=(?P<unit>\\S+) engaged=(?P<engaged>\\d+) refused=(?P<refused>\\d+) first_refusal=\"(?P<reason>[^\"]*)\"", "switches": {"activation_plan": "GGML_CUDA_ACTIVATION_PLAN", "verify_picks.window": "LLAMA_VERIFY_PICKS", "verify_record_cuda": "LLAMA_VERIFY_RECORD_CUDA", "qsa_pick_members": "LLAMA_QSA_PICK_MEMBERS", "direct_conv": "GGML_CUDA_DIRECT_CONV"}, "switches_engaged_only": {"pool_padding": "LLAMA_KPOOL_PAD_PROMPT", "radix_prune": "GGML_CUDA_INDEXER_PRUNE_RADIX", "fattn_sparse_q8": "GGML_CUDA_FATTN_SPARSE_Q8"}, "grammar": "engine (build-1221 w1-eng README): counts are process totals, the line with the highest report= per piece is read; switches: engaged 0 or any refusal refuses; switches_engaged_only: engaged 0 refuses (their refusals are expected at some widths and are shown in the audit); decode_plan is in neither map: at a node cap below the graph size it never engages, so its refusal is shown in the audit and never refuses an arm (fx1, final-1221 SF0)", "about": "A1 engagement report (build-1221 w1-bb-policy README; the engine side is w1-eng's): one line per stack piece, 'engagement <piece> engaged=<n> refused=<n> reason=<text>' (reason '-' when none), printed once per engine context, so the prints of a piece are summed. A piece an arm switched on (its switch in switches is set and not 0/off, or the piece's own name is a switch the arm set) that reports engaged 0 in sum, or any refusal, or prints no line at all, refuses the proof naming the piece and the first reason (collectors/session_ab.switch_ignored; missing facts fail hard). switches: {piece: the environment switch that turns it on}, filled from the engine's README when its piece names land; until then only a piece named after its own switch is tied to one. Every piece's prints are kept on the run (engagement_pieces) as facts."},
+                     "precapture": {"switch":"GGML_CUDA_FIXED_PLAIN_PRECAPTURE","created":"fixed graph [(]([^)]*)[)]: created for this context","summary":"fixed graph [(]([^)]*)[)]: width key .*?precapture [(]LLAMA_FIXED_PRECAPTURE[)] 1: shapes ([0-9]+), keys built ahead ([0-9]+), captured ahead ([0-9]+), not captured ([0-9]+), stopped at the key cap ([0-9]+)(?:, ([0-9]+(?:[.][0-9]+)?) ms host)?"},
+                     "draft_chain": {"switch":"LLAMA_FIXED_DRAFT_CHAIN","summary":"injection windows ([0-9]+), draft windows ([0-9]+); chain [(]LLAMA_FIXED_DRAFT_CHAIN[)] ([01]): injection [+] draft as one launch ([0-9]+), injections launched alone ([0-9]+), pairs refused ([0-9]+)"},
+                     "input_profile": {"switch":"LLAMA_FIXED_INPUT_PROFILE","phases":["target","inject","draft"]},
+                     "width_coverage": {"target_check":"LLAMA_CHECK_PUBLISHED_ROWS","target_receipt":"checked target submission epoch=[1-9][0-9]* width=([1-9][0-9]*)\\b","switch":"GGML_CUDA_ACTIVATION_PLAN","request":"GGML_CUDA_ACTIVATION_WIDTHS","modes":{"compare":1,"reuse":0},"receipt":"activation plan submissions: [^\\n]* hits=([0-9]+) fences=[0-9]+ compare={mode} side_hits=([0-9]+) vector_hits=([0-9]+) width=([0-9]+) side_vectors=([0-9]+)\\b(?: few_hits=([0-9]+) side_few=([0-9]+)\\b(?: packed_side=([0-9]+)\\b)?)?"},
+                     "backend_windows": "fixed graph [(]([^)]+)[)]: ([0-9]+) fixed windows [(]backend: ([0-9]+) direct, ([0-9]+) captured, ([0-9]+) replayed, ([0-9]+) graphless[)]",
+                     "required_effect": {"LLAMA_CHECK_PUBLISHED_ROWS":{"1":"checked draft publication epoch=[1-9][0-9]* rows=[1-9][0-9]*\\b"},"LLAMA_KPOOL_PAD_PROMPT":"(?m)^BB_POOL_PROMPT step={value} rows=[1-9][0-9]* before=[1-9][0-9]* saved=[1-9][0-9]*$","GGML_CUDA_INDEXER_PRUNE_RADIX":{"1":"indexer radix prune submitted rows=[1-9][0-9]* cols=[1-9][0-9]*"},"GGML_CUDA_ACTIVATION_PLAN":{"compare":"activation plan submissions: .* hits=[1-9][0-9]* fences=[0-9]+ compare=1\\b","reuse":"activation plan submissions: .* hits=[1-9][0-9]* fences=[0-9]+ compare=0\\b"},"GGML_CUDA_DIRECT_CONV":{"1":"direct conv submitted node=([0-9]+) mode=1 words=([1-9][0-9]*)\\b","compare":"direct conv submitted node=([0-9]+) mode=2 words=([1-9][0-9]*)\\b"},"GGML_CUDA_GDN_PLAN":{"1":"generated GDN submission width=[0-9]+ wide=[01]\\b"},"LLAMA_BB_PAD_LAST":{"1":"BB_PAD_LAST graph built width=[0-9]+ fields=[0-9]+"},"LLAMA_FIXED_EMBD_REUSE":"(?m)^LLAMA_FIXED_EMBD_REUSE=1 checked=[01] reused=[1-9][0-9]*$","LLAMA_FIXED_EMBD_CHECK":"(?m)^LLAMA_FIXED_EMBD_REUSE=1 checked=1 reused=[1-9][0-9]*$","LLAMA_DRAFT_PRICE_EDGE":"(?m)^LLAMA_DRAFT_PRICE_EDGE={value} shortened=[1-9][0-9]*$"},
                      "ignored": "\\b([A-Z][A-Z0-9_]*)(?:=\\S*)? ignored: ([^\\n]*)"},
-      "kernel_list": {"where": "the kernel hook's loader: arkey_ie_mods engines/llama.cpp/b12521/patches/kernels.patch, ext_load and ext_load_entry (ggml-cuda/ext-kernels.cpp)",
+      "kernel_list": {"build_commit": {"root_marker": "CMakeCache.txt", "path": "ggml/src/ggml-version.h", "pattern": "GGML_COMMIT\\s+\"([^\"]*)\"", "why": "how the engine reports its build commit: the header its build folder holds (configured from ggml/src/ggml-version.h.in, @GGML_BUILD_COMMIT@), the commit ggml_commit() returns and the kernel hook compares with a list's engine.builds. The build folder is the nearest folder above the arm's program holding root_marker (CMake's cache: any build folder name, e.g. build-base-det); path is relative to it, never searched further up (12-04: a fixed build/ found a sibling build's header and reported its commit)"},
+        "where": "the kernel hook's loader: arkey_ie_mods engines/llama.cpp/b12521/patches/kernels.patch, ext_load and ext_load_entry (ggml-cuda/ext-kernels.cpp); its matcher and launcher, ext_match and ggml_cuda_ext_kernels_run",
+                      "switch": "GGML_CUDA_EXT_KERNELS",
+ "check_switch": "GGML_CUDA_EXT_KERNELS_CHECK",
+ "check_env": {"GGML_CUDA_EXT_KERNELS_CHECK": "1", "GGML_CUDA_DISABLE_GRAPHS": "1"},
+ "check_env_why": "the switches a check-mode replay adds to an arm (region-compare --round's exactness stage, when the request names no check_arm): the hook's check mode on (each matched entry run beside the stock path and compared, tolerance 0 for an exact entry) and CUDA graphs off, as the check arms of an owner run (L2CHK, L3CHK: GGML_CUDA_EXT_KERNELS_CHECK=1, GGML_CUDA_DISABLE_GRAPHS=1) and the capture row's needs",
+ "capture": {"switch": "GGML_CUDA_EXT_KERNELS_CAPTURE", "arm_file": "ARM", "needs": {"GGML_CUDA_EXT_KERNELS_CHECK": "1", "GGML_CUDA_DISABLE_GRAPHS": "1"},
+  "file_index": "\\.c(\\d+)\\.json$", "id_field": "id", "ordinal_field": "ordinal",
+  "fields_why": "a capture file's own facts as the hook writes them (<id>.c<k>.json: k counts the entry's captures in a label; id the entry; ordinal the hook's match count of that entry before the capture), read by region-compare --round's tier a to weight a screen by the engine's launches",
+             "profile_switch": "GGML_CUDA_EXT_KERNELS_CHECK_PROFILE", "armed_check_switch": "GGML_CUDA_EXT_KERNELS_CHECK_ARMED", "entries_switch": "GGML_CUDA_EXT_KERNELS_CAPTURE_ENTRIES", "max_switch": "GGML_CUDA_EXT_KERNELS_CAPTURE_MAX", "bytes_switch": "GGML_CUDA_EXT_KERNELS_CAPTURE_BYTES",
+             "armed_check_forbidden_env": ["LD_PRELOAD", "GGML_BACKEND_PATH"],
+             "scoped_check": {
+               "entries_switch": "GGML_CUDA_EXT_KERNELS_CHECK_ENTRIES",
+               "filter": "exact",
+               "builds": [
+                 {"evidence": "1623efeeb: scope-work01.json 3/3 work identical, 12 ordinary and 11 scoped checks, one capture each. CX-FAST-EXACT-01/E2direct. Selector only.", "files": {"llama-server": "c510f438dbfa8ea899626034afdcbc3ab09c02edb358a8c3f1417668ca964834", "libggml-cuda.so": "8385b5af9a291c0811f9d1a631b47a41d6f8d2b99645dac050abd70a981c28e8", "libggml-base.so": "e25d2fb7f9ee6151990c459941c57d7f86c6ffbdb8693ddee1230eac616d36a7", "../ggml/src/ggml-version.h": "8d8106b5baf1e1d5e353dc7ef425bddd4a48cbe4b99c2bb942a79a319c9173a6"}},
+                 {
+                   "evidence": "5bc6fbf626b9f682ddd89a3912a2ee63493929a3: scoped01 12 ordinary and 11 scoped checks, same replies and drafts 3/3 and one physical capture per arm. CX-FAST-EXACT-01/E2/scope-work01.json. Selector only.",
+                   "files": {
+                     "llama-server": "f411a10982510d1ca099bf7cea7fd1d3dbdf0f3fab81ef2fac3dee21ca73e4af",
+                     "libggml-cuda.so": "36b766224ba3f6f131efa885636e9d8e138477de0a79986e1e0b8117884763e4",
+                     "libggml-base.so": "c23551b004ab8a789f8e132df7d8fdf3f84232d9a23a42135396f965df754687",
+                     "../ggml/src/ggml-version.h": "1cd2b5559008ca2d337dfbafc398d08bfbd5fdcde91a05007db29976d4435cbd"
+                   }
+                 },
+                 {
+                   "evidence": "1ad1d3f218621630b1910b2946216b8513a864f1: scoped01 12 ordinary and 11 scoped checks, same replies and drafts 3/3 and one physical capture per arm. CX-FAST-EXACT-01/E1/scope-work01.json. Selector only.",
+                   "files": {
+                     "llama-server": "df14431ce9edf3efe54c24833b00423b7d518e155c327c6003ba64940b1e996e",
+                     "libggml-cuda.so": "11ae8a9f94e275512fec99537a42fdcc9f5323f5b3e381114df8cf558901579b",
+                     "libggml-base.so": "8c64bbc4e59b716ece5ccb9e1cd08a654c5f9ade05d60fe33d174444acfc79b1",
+                     "../ggml/src/ggml-version.h": "2049af1b9eee99bd267cc69e92fdbb2993f62c5651dd62f11089e8650a3ad129"
+                   }
+                 },
+                 {
+                   "evidence": "2cfa54d8e05c73f5d35d873476f9aa5ec466b871: 3 native CTests. E0 scoped01 ordinary and scoped comparison on turns 1-3, identical work and replies. Clean entries 12 vs 11. One exact physical capture per arm. CX-FAST-EXACT-01 scope-work01.json.",
+                   "files": {
+                     "llama-server": "664bb79ede334f415f2f825ad4d30a7ee1577484d9fc68029cb40043abb33b76",
+                     "libggml-cuda.so": "a49baf8e5ebdf976744ecdb7b0c74b97f9a781c8ff8eb102aa0e2411439f6c43",
+                     "libggml-base.so": "83f6397aa8d27cd724675f3a7e3b4e22e5ae01eb3636271e79cf780047b7e007",
+                     "../ggml/src/ggml-version.h": "dc84372e3da6ec596e419defd3dbc9a7251b167f25fcb4bc80a406600aadada7"
+                   }
+                 },
+                 {
+                   "evidence": "8e7babeff2229f51ff53972e94518430a6e70b08: Verified build, three native CTests, paired live ordinary and scoped checks on recorded turns 1-3, identical work, 12 vs 11 exact checks, one independently selected bit-exact physical capture per arm.",
+                   "files": {
+                     "llama-server": "db8db5b9fe237a4c711778d4a079a2661ce0f1473987434ec96f5f6e9d0fda0e",
+                     "libggml-cuda.so": "a46d5c9657ff1a9306720db06afe56f280214904549b802598d38e56352303ac",
+                     "libggml-base.so": "1c6e3030ae18aae23e152660405da144df05da7d08f849a4d1f7b8a2805b5821",
+                     "../ggml/src/ggml-version.h": "224254b6ac12a110c401954188d9e85313f5faa82db591d7af9fa1bc531309b3"
+                   }
+                 },
+                 {
+                   "evidence": "362d10602bff19aeebde0fcfb3023a76b6727f7d: host tests/CTest, incremental build proof, and unchanged output/state check implementation; device exactness and timing pending and mandatory. Identity an owner run sha256 5d8e4a36e25ee94f767eaf635a77e0004fa4865b272a3283513d271d68effb52.",
+                   "files": {
+                     "llama-server": "d825a2283ed95edfa5bfe5436b5b9c3e33452e544cc61ec064c2c42dd1d1662a",
+                     "libggml-cuda.so": "232d9f7e34fd209623699df63efd1e69b59bdb7f4238b51f7602b4779fe37595",
+                     "libggml-base.so": "94b98e032b564c8e29204a7e4dd258f28df44917fe4ce04752e13b5fd98d0ebb",
+                     "../ggml/src/ggml-version.h": "e74df384187611acff8301071f23221968534fee59807264b9fdbe3bfe3e52a9"
+                   }
+                 }
+               ]
+             },
+             "full_check": {
+              "filter": "substring",
+              "state_word_bytes": 4,
+              "max_per_shape": 1,
+              "bytes_per_turn": 4294967296,
+              "refusal_line": "GGML_CUDA_EXT_KERNELS_CAPTURE: (?:\\S+ (?:refused: |byte count overflows |write \\()[^\\n]+|a file under [^\\n]+ could not be written [^\\n]+)",
+              "builds": [
+                {
+                  "evidence": "06371a880: G1 POST/F32 ordinary CHECK capture at recorded turn 60 (CX-POST-F32-G1-40), ext-kernels checks engine_state spans before reporting per-entry CHECK",
+                  "files": {
+                    "llama-server": "0b08d81ecb6735e5b3454260dcace10e5424d6ff413d7a0ca0bfe0db860fac7e",
+                    "libggml-cuda.so": "5854467c30ad311f36aebda0a2550a52d503068e970dd819142bdd08d1cfcf73",
+                    "libggml-base.so": "5eca4ea9f435dd5683971903af7f7673270c7c6edcaf25662582d63da508a631"
+                  }
+                }
+              ]
+            },
+            "armed_check_builds": [{"evidence": "d43f14257: paired ordinary and selected-check canonical turn 73, identical counters and reply SHA, two bit-exact deep captures", "files": {"llama-server": "9fc9e84aa040bab738ab99d3861a53bb810897914274ecda17fdce741e60acb9", "libggml-cuda.so": "ae5e5a9b1ff50e48e2dd51c05ed44902f6bece9b99cc1d98f393bf3f304a997d", "libggml-base.so": "6b4f8a19a521657636f1ff62e03dfd2a08566a938a93d4e35d60f4bdd1167f2f"}}],
+             "schema": "ggml_cuda.ext_kernels_capture.v1", "budget_line": "GGML_CUDA_EXT_KERNELS_CAPTURE: budget [^\\n]*",
+             "why": "the hook's tensor capture (port tree absorb-BS-capture on d8962a5db, ggml-cuda/ext-kernels.cpp; not yet in arkey_ie_mods kernels.patch): with check mode on and graphs off, while <switch dir>/<arm_file> holds a label (session-ab --capture-turns writes turn-<i> around the turn), each matched entry writes its outside inputs read before either arm ran, its ext and stock outputs, once per (label, entry, window shape) up to max_switch (default 1), at most bytes_switch a label (default 4 GiB; a match past it is not captured and budget_line is said once a shape; a file that cannot be written stops capturing, said once); entries_switch: comma-separated id substrings. Files <dir>/<label>/<id>.c<k>.json + .bin, k counting the entry's captures in that label (each shape its own file); the JSON names the build (ggml_commit), in-place and engine_state facts: region-time --captured reads them"},
+                      "profile_end": "GGML_CUDA_EXT_CHECK_PROFILE_END ([^\\n]*)",
+                      "profile_line": "GGML_CUDA_EXT_CHECK_PROFILE ([^\\n]*)",
                       "log": {"loaded": "ext_load: loaded (\\S+) \\(", "dropped": "ext_load: entry (\\S+) dropped, the engine's own kernel runs: ([^\\n]*)",
-                              "unused": "ext_load: (.+?) not used, the engine's own kernels run: ([^\\n]*)"},
-                      "why": "log: the lines the loader writes for each entry of the list GGML_CUDA_EXT_KERNELS names (loaded ID (N ops); entry ID dropped: why; the list not used: why), read by session-ab from each server's log: what binds a measured arm to the kernel it ran"},
+                              "unused": "ext_load: (.+?) not used, the engine's own kernels run: ([^\\n]*)",
+                              "failure": "(?:GGML_CUDA_EXT_KERNELS_CHECK (?:differs|DIFF): [^\\n]+|\\b\\w*ext_kernels_run: \\S+ launch \\d+: \\S+ failed \\([^\\n]+)",
+                              "refused": "ext_\\w+: (\\S+) ((?:refused at node|launch failed) [^\\n]*)",
+  "matched": "\\b\\w+: (\\S+) first match at node \\d+",
+  "checks": "GGML_CUDA_EXT_KERNELS_CHECK (?:ok|DIFF): (\\S+) checks (\\d+), differ (\\d+)"},
+                      "why": "switch: the variable that names the list. log: the lines the loader writes for each entry of that list (loaded ID (N ops); entry ID dropped: why; the list not used: why) and, while it runs, an entry refused at a node or whose launch failed (the engine's own kernels run there), read by session-ab from each server's log: what binds a measured arm to the kernel it ran; an arm whose list's entry is not loaded, or is refused, is invalid (policy/list_gate). matched, checks (arkey_ie_mods kernels.patch at 8e23278c7: ext_match's first match line; the check summary, written at the 1st and every 256th check of an entry, its last line read: a difference after it is the failure pattern's `differs` line): an arm with check_switch set on is valid only when each entry loaded, matched a node, and was checked (checks > 0) with differ 0 (list_gate.checked)"},
       "graph_stats": {"line": "GGML_CUDA_GRAPH_STATS: ctx (?P<ctx>\\S+) \\S+ graph (?P<graph>\\S+) chunk (?P<chunk>\\d+) ", "chunk_env": "GGML_CUDA_GRAPH_CHUNK_SIZE", "chunk_default": 512,
                       "why": "the graph-cap mod's stats line (GGML_CUDA_GRAPH_STATS=1, arkey_ie_mods llama.cpp/graph-cap): one per graph executable built, with its backend context, its graph and its chunk; a context's chunks a graph = the highest chunk + 1 = ceil(nodes of its largest CUDA split graph / the chunk size)"},
+      "vram_map": {"where": "vram-map's account of a llama-server's GPU memory, from its own load and allocation lines at the probe_log level (-lv 4) plus the graph-cap mod's stats line (env: logging only; it reads cudaMemGetInfo around each graph executable). Lines read at b12521 (gen7 tree) and b12681 (port-b12681-gapexact tree): src/llama-model.cpp:2294 model buffer, src/llama-kv-cache.cpp:293/304/426 KV buffer, its size line and rotation, src/llama-memory-recurrent.cpp:155/171 RS buffer, src/llama-context.cpp:559 output, :1010 compute (sched_reserve), :1644 layer input, :1712 h_nextn, :2056 graph slots (graph-slots mod), src/llama-memory-hybrid-idx.cpp:131/647 (idx-pooled, kpool-input-device), common/common.cpp:2491 (ckpt-pinned, host), ggml-cuda.cu:3658 (graph-cap stats), common/arg.cpp device info and src/llama.cpp:306 (free at a model's load)",
+                   "env": {"GGML_CUDA_GRAPH_STATS": "1"},
+                   "device": "^[A-Za-z]+\\d+$",
+                   "segment": "llama_model_loader: loaded meta data",
+                   "contexts": ["target", "draft"],
+                   "ready": "\\bmodel loaded$|listening on http",
+                   "identity": {"model": ["-m", "--model"], "context": ["-c", "--ctx-size"], "draft": ["-md", "--model-draft"]},
+                   "free_lines": [{"line": "common_param:\\s+- (?P<buf>[A-Za-z]+\\d+)\\s+: .*\\((?P<total>\\d+) MiB, (?P<free>\\d+) MiB free\\)", "at": "runtime started (the engine's device list)"},
+                                  {"line": "llama_prepare_model_devices: using device (?P<buf>[A-Za-z]+\\d+) .* - (?P<free>\\d+) MiB free", "at": "a model's load starts"}],
+                   "runtime_free": "GGML_CUDA_GRAPH_STATS: .* free (?P<free>[\\d.]+) MiB",
+                   "rows": [
+                     {"row": "model weights", "group": "model tensors", "line": "load_tensors:\\s+(?P<buf>\\S+) model buffer size =\\s*(?P<mib>[\\d.]+) MiB"},
+                     {"row": "KV cache", "group": "KV cache", "line": "llama_kv_cache:\\s+(?P<buf>\\S+) KV buffer size =\\s*(?P<mib>[\\d.]+) MiB", "detail": "llama_kv_cache: size = .*K \\((?P<type>[^)]+)\\)"},
+                     {"row": "KV rotation", "group": "KV cache", "line": "init_rotation:\\s+(?P<buf>\\S+) rotation buffer size =\\s*(?P<mib>[\\d.]+) MiB"},
+                     {"row": "recurrent state", "group": "recurrent state", "line": "llama_memory_recurrent:\\s+(?P<buf>\\S+) RS buffer size =\\s*(?P<mib>[\\d.]+) MiB", "detail": "llama_memory_recurrent: size = .*seqs\\s+(?P<type>\\d+ rs_seq[^)]*)\\)"},
+                     {"row": "output", "group": "context buffers", "line": "llama_context:\\s+(?P<buf>\\S+)\\s+output buffer size =\\s*(?P<mib>[\\d.]+) MiB"},
+                     {"row": "compute (scheduler)", "group": "compute", "line": "sched_reserve:\\s+(?P<buf>\\S+) compute buffer size =\\s*(?P<mib>[\\d.]+) MiB", "held": "largest"},
+                     {"row": "layer input", "group": "context buffers", "line": "(?P<buf>\\S+) layer input buffer size =\\s*(?P<mib>[\\d.]+) MiB"},
+                     {"row": "h_nextn", "group": "context buffers", "line": "(?P<buf>\\S+) h_nextn buffer size =\\s*(?P<mib>[\\d.]+) MiB"},
+                     {"row": "LoRA", "group": "model tensors", "line": "(?P<buf>\\S+) LoRA buffer size =\\s*(?P<mib>[\\d.]+) MiB"},
+                     {"row": "MoE cache", "group": "model tensors", "line": "(?P<buf>\\S+) MoE cache size =\\s*(?P<mib>[\\d.]+) MiB"},
+                     {"row": "DSV4 state", "group": "recurrent state", "line": "(?P<buf>\\S+) DSV4 \\S+ state buffer size =\\s*(?P<mib>[\\d.]+) MiB"},
+                     {"row": "indexer pooled keys (idx-pooled)", "group": "indexer / k-pool", "line": "LLAMA_IDX_POOLED: indexer stores pooled keys only: .*, (?P<mib>[\\d.]+) MiB", "on": "device"},
+                     {"row": "k-pool lists (kpool-input-device)", "group": "indexer / k-pool", "line": "LLAMA_KPOOL_INPUT_DEVICE: .*, (?P<mib>[\\d.]+) MiB \\((?P<buf>\\S+)\\)"},
+                     {"row": "graph slot compute (graph-slots; every backend's share, host included)", "group": "compute", "line": "graph_slots: slot (?P<key>\\d+) first graph, .*compute buffers (?P<mib>[\\d.]+) MiB", "on": "device"},
+                     {"row": "pinned checkpoint pool (ckpt-pinned)", "group": "pinned staging", "line": "LLAMA_CKPT_PINNED reserved (?P<n>\\d+) buffers of (?P<mib>[\\d.]+) MiB", "on": "host"},
+                     {"row": "CUDA graph executables (net, graph-cap stats)", "group": "CUDA graphs", "line": "GGML_CUDA_GRAPH_STATS: .*\\(delta (?P<delta>[-+][\\d.]+)\\)", "on": "device", "sum": "delta"}],
+                   "unlogged": [
+                     {"what": "the CUDA context and the module images it loads", "missing": "no engine line; the map's first phase (driver free before the start less the device list's free) is its size at start; kernels loaded lazily later fall in the session phase"},
+                     {"what": "the ggml CUDA memory pool (pool_vmm / pool_leg: fattn, mmq and cuBLAS temporaries)", "missing": "ggml-cuda.cu logs only a failed pool allocation (GGML_LOG_DEBUG at :623); its high-water is never logged"},
+                     {"what": "cuBLAS handles and workspaces (cublas-shared shares them)", "missing": "no line at any level"},
+                     {"what": "external kernel modules (GGML_CUDA_EXT_KERNELS)", "missing": "the loader logs which entries loaded, not their device size"},
+                     {"what": "KV stream device staging (kv-stream)", "missing": "llama-kv-stream.cpp logs the streamed layers and cells, not its device staging buffers"},
+                     {"what": "a compute buffer grown at run time (ggml_gallocr_alloc_graph reserving again)", "missing": "src/llama-context.cpp sched_graph_realloc logs each reallocation's node count, not its size; ggml-alloc.c:928 logs the size only in a debug build (#ifndef NDEBUG), and GGML_SCHED_DEBUG_REALLOC aborts instead of logging"},
+                     {"what": "CUDA graph executables with the graph-cap stats switch off", "missing": "GGML_CUDA_GRAPH_STATS=1 (logging only) prints each executable's free delta; its idle-evict line carries no delta, so an evicted executable is not subtracted"}]},
       "out_of_memory": "\\b[A-Za-z]+ error: (out of memory|the resource allocation failed)|cudaMalloc failed|failed to allocate (?!CPU)[A-Za-z]+\\d* buffer|ErrorOutOfDeviceMemory|hipErrorOutOfMemory",
       "fit_words": {
         "failed": "failed to fit params to free device memory",
@@ -24,7 +177,71 @@
         "unchanged": "no changes needed",
         "reduced": "context size reduced from (\\d+) to (\\d+)",
         "by_context": "entire model can be fit by reducing context"
-      }
+      },
+      "fusion_off": {"where": "session-ab --fusions-off twins, session-compare --fusions-off: the engine's stock fusions off, everything else as run. ggml-cuda reads GGML_CUDA_DISABLE_FUSION once (ggml/src/ggml-cuda/ggml-cuda.cu:177-180) and then takes no fusion at all (ggml_cuda_try_fuse skipped at :3427, the graph-level pass at :3610); the Vulkan backend reads GGML_VK_DISABLE_FUSION (ggml/src/ggml-vulkan/ggml-vulkan.cpp:5617). llama.cpp master 8e23278c7. Why it is a check: the CUDA fusions decline on memory overlap, which depends on the allocator's placement, so a graph with one more node can fuse differently (an owner run GR2s/GR4: GOFF vs C2 2/10 replies, both with fusions off 10/10)", "env": {"GGML_CUDA_DISABLE_FUSION": "1", "GGML_VK_DISABLE_FUSION": "1"}, "suffix": "NF", "why": "GGML_CUDA_DISABLE_FUSION (ggml-cuda.cu:177-180) and GGML_VK_DISABLE_FUSION (ggml-vulkan.cpp:5617), llama.cpp 8e23278c7"},
+      "draft_pin": {"where": "session-ab --pin-draft: every arm drafts on one schedule, so replies compare under one set of verify batch shapes (identity runs). The switch makes each request draft from a fresh state: arkey_ie_mods llama.cpp 8e23278c7 host mod draft-pinned (absorb-T: the n-gram drafters' table, map, cache and streak reset at each request's begin) and our local port tree (9c1a9f5a7: a fresh untimed draft policy). A build without it ignores the variable and drafts on a learned (port: timed) schedule, so the switch's name must be in the build's program or common library (probe) or the arm is refused by name", "env": {"LLAMA_DRAFT_POLICY_DETERMINISTIC": "1"}, "probe": {"bytes": "LLAMA_DRAFT_POLICY_DETERMINISTIC", "files": ["libllama-common.so*", "libcommon.so*"]}},
+      "draft_health": {"where": "session-ab --draft-health: one line a verify window, each verified draft's stated chance (the drafter's own confidence that the target accepts it, given the drafts before it were accepted) and how many the target accepted. the line is the contract the engine's draft-confidence print must meet, depth being the slot's position in the prompt (the 12-01 port keeps the chances in common/speculative.cpp conf_out and prints none; the arkey_ie_mods host mod draft-health at 8b54c2a prints the window's draft count as depth and is refused by that); a log without it is refused by name", "level": 4, "head": "draft window:", "line": "draft window: depth (?P<depth>\\d+) accepted (?P<accepted>\\d+) conf (?P<conf>[0-9.eE+-]+(?:,[0-9.eE+-]+)*)", "print": "draft window: depth %d accepted %d conf %.4f,%.4f,... (the verified drafts' chances in order, at -lv 4)"},
+      "engagement": {"where": "session-ab / session-live engagement audit (workflow/session_ab.engagement): the mechanisms this engine has and the counter in its own log that shows each one worked on a run, so one that exists and stayed off is listed before any timing. A mechanism row: name; switch (the environment names that turn it on or bound it, shown with the arm's values); head (the line's fixed words, how an absent line is named); line (the pattern, named groups); prints (each: an engine context or device prints the line once, every print is judged, in log order; last: a running total printed again and again, the last one counts); count (groups summed) and engaged (above: count > k; share: count / the sum of the `of` groups >= f); says (the print in words); saves (what it is for); printed (when the engine prints the line at all, said when it is absent). facts: lines stated as printed, no state. Lines and switches read at our port tree 4be543ecdb: src/llama-context.cpp:693-840 (the llama_context lines, at context exit; the host lines only under LLAMA_HOST_TIMING, :1112), ggml/src/ggml-cuda/graph-shape-key.cuh:136-150 (device lines; the decode-plan line only when a plan captured, replayed or ran direct), tools/server/server-context.cpp:478-486 (verify picks: only once a window was taken or refused). share 0.5 on the kept-graph row is a reading aid (most windows), not a measured threshold: the counts are printed beside it. A mechanism with no counter line cannot have a row (the audit's gaps)",
+        "mechanisms": [
+          {"name": "decode graph kept between windows", "switch": ["LLAMA_GRAPH_CACHE", "LLAMA_DFT_GRAPH_REUSE"], "head": "llama_context graph host:", "prints": "each",
+           "line": "llama_context graph host: decode-window calls (?P<calls>\\d+), reuse_prev (?P<reuse_prev>\\d+), cache_hit (?P<cache_hit>\\d+), build (?P<build>\\d+), decode-plan replays (?P<plan>\\d+)",
+           "count": ["reuse_prev", "cache_hit"], "of": ["calls"], "engaged": {"share": 0.5}, "says": "{reuse_prev} previous-graph reuses + {cache_hit} cache hits of {calls} decode windows ({build} builds)",
+           "saves": "a graph build and allocation every decode window (the stock reuse keeps one previous graph; a context that alternates two shapes needs the cache)"},
+          {"name": "graph cache", "switch": ["LLAMA_GRAPH_CACHE", "LLAMA_DFT_GRAPH_REUSE"], "head": "llama_context graph cache:", "prints": "each",
+           "line": "llama_context graph cache: live (?P<live>\\d+), find (?P<find>\\d+), hit (?P<hit>\\d+), evict (?P<evict>\\d+)",
+           "count": ["hit"], "engaged": {"above": 0}, "says": "{hit} hits of {find} lookups, {live} live graphs",
+           "saves": "the rebuild when a context alternates window shapes (a hit is restore + alloc)"},
+          {"name": "decode plan", "switch": ["LLAMA_DECODE_PLAN", "LLAMA_DECODE_PLAN_MAX_NODES"], "head": "llama_context graph host:", "prints": "each",
+           "line": "llama_context graph host: decode-window calls (?P<calls>\\d+), .*decode-plan replays (?P<plan>\\d+)",
+           "count": ["plan"], "engaged": {"above": 0}, "says": "{plan} replays of {calls} decode windows",
+           "saves": "the per-window graph walk, input copies and launches on the host (a recorded plan is replayed)"},
+          {"name": "decode plan, CUDA graphs", "switch": ["LLAMA_DECODE_PLAN"], "head": "ggml_cuda decode plan (device", "prints": "each", "printed": "printed once a device captured, replayed or ran a plan",
+           "line": "ggml_cuda decode plan \\(device \\d+\\): captures (?P<captures>\\d+), replays (?P<replays>\\d+), refused (?P<refused>\\d+), declined (?P<declined>\\d+)",
+           "count": ["replays"], "engaged": {"above": 0}, "says": "{replays} replays, {captures} captures, {refused} refused, {declined} declined",
+           "saves": "per-node launches: a plan's window runs as one captured CUDA graph"},
+          {"name": "CUDA graph shape key", "switch": ["GGML_CUDA_GRAPH_SHAPE_KEY"], "head": "ggml_cuda graph shape key (device", "prints": "each", "printed": "printed with the switch on",
+           "line": "ggml_cuda graph shape key \\(device \\d+\\): keys (?P<keys>\\d+), captures (?P<captures>\\d+), replays (?P<replays>\\d+), direct runs (?P<direct>\\d+)",
+           "count": ["replays"], "engaged": {"above": 0}, "says": "{replays} replays, {direct} direct runs, {keys} keys, {captures} captures",
+           "saves": "CUDA graph recapture when a window's graph has a shape seen before"},
+          {"name": "verify picks from the device record", "switch": ["LLAMA_VERIFY_PICKS"], "head": "host verify picks:", "prints": "last", "printed": "printed once a verify window was taken or refused",
+           "line": "host verify picks: windows (?P<windows>\\d+) \\(refused (?P<refused>\\d+)\\), .*?rows record (?P<record>\\d+), host (?P<host>\\d+)",
+           "count": ["record"], "engaged": {"above": 0}, "says": "{record} rows from the record, {host} from the host sampler; {windows} windows, {refused} refused",
+           "saves": "the host sampler's pass over each verify row's logits"},
+          {"name": "verify logits copy skipped", "switch": ["LLAMA_VERIFY_NOCOPY"], "head": "llama_context host verify logits:", "prints": "each", "printed": "printed under LLAMA_HOST_TIMING with the switch on",
+           "line": "llama_context host verify logits: windows with the copy skipped (?P<skipped>\\d+) \\((?P<bytes>\\d+) bytes\\), windows fetched lazily (?P<fetched>\\d+)",
+           "count": ["skipped"], "engaged": {"above": 0}, "says": "{skipped} windows with the logits copy skipped ({bytes} bytes), {fetched} fetched lazily",
+           "saves": "the device-to-host copy of each verify window's logits rows"},
+          {"name": "k-pool difference-only inputs", "switch": ["LLAMA_KPOOL_INCR"], "head": "llama_context host kpool inputs", "prints": "each", "printed": "printed under LLAMA_HOST_TIMING once a k-pool input was filled",
+           "line": "llama_context host kpool inputs \\(LLAMA_KPOOL_INCR\\): difference-only windows (?P<incr>\\d+) \\([^)]*\\), full fills (?P<full>\\d+)",
+           "count": ["incr"], "engaged": {"above": 0}, "says": "{incr} difference-only windows, {full} full fills",
+           "saves": "rewriting the whole k-pool input every window (only the changed bytes are written)"},
+          {"name": "host submit fast", "switch": ["LLAMA_HOST_SUBMIT_FAST"], "head": "llama_context host decode: windows", "prints": "each", "printed": "printed under LLAMA_HOST_TIMING",
+           "line": "llama_context host decode: windows (?P<windows>\\d+) .*?input syncs deferred (?P<deferred>\\d+), waited (?P<waited>\\d+); host submit fast (?P<flag>\\d+)",
+           "count": ["flag"], "engaged": {"above": 0}, "says": "switch value {flag}; {deferred} input syncs deferred, {waited} waited, in {windows} windows",
+           "saves": "the scheduler's input sync before each submit (deferred)"},
+          {"name": "drafter prelude fast", "switch": ["LLAMA_DFT_PRELUDE_FAST"], "head": "llama_context host decode prelude: us", "prints": "each", "printed": "printed under LLAMA_HOST_TIMING",
+           "line": "llama_context host decode prelude: us .*?dft prelude fast (?P<flag>\\d+)",
+           "count": ["flag"], "engaged": {"above": 0}, "says": "switch value {flag}",
+           "saves": "the drafter's per-window decode prelude (reserve, memory update, init_batch)"}
+        ],
+        "facts": [
+          {"name": "graph builds", "prints": "each", "line": "llama_context graph host: decode-window calls (?P<calls>\\d+), .*?build (?P<build>\\d+),", "says": "{build} builds in {calls} decode windows"},
+          {"name": "graph build cost", "prints": "each", "line": "llama_context host ubatch split: decode windows (?P<calls>\\d+), us a window: build [\\d.]+ \\((?P<us>[\\d.]+) a build, (?P<builds>\\d+) builds\\).*?steady windows \\([^)]*\\) (?P<steady>\\d+):",
+           "says": "{builds} builds at {us} us a build; {steady} steady windows of {calls}"},
+          {"name": "CUDA direct-run windows", "prints": "each", "line": "llama_context host compute call by CUDA path \\([^)]*\\), us a window:(?: direct run, (?P<n>\\d+) windows: (?P<us>[\\d.]+))?",
+           "says": "{n} windows run node by node at {us} us a compute call"},
+          {"name": "CUDA replay windows", "prints": "each", "line": "llama_context host compute call by CUDA path \\([^)]*\\), us a window:(?:.*? replay, (?P<n>\\d+) windows: (?P<us>[\\d.]+))?",
+           "says": "{n} windows replayed at {us} us a compute call"},
+          {"name": "graph cache misses", "prints": "each", "line": "llama_context host graph cache misses: no graph of the window's \\(n_tokens, n_outputs, seq\\) (?P<n>\\d+); the most recent one refused by:(?P<why>[^\\n]*)",
+           "says": "{n} windows with no graph of their shape; the most recent one refused by:{why}"},
+          {"name": "decode plans by context", "prints": "each", "line": "llama_context host decode plans: taken (?P<taken>\\d+), refused (?P<refused>\\d+), stale (?P<stale>\\d+); .*?no plan for a graph above LLAMA_DECODE_PLAN_MAX_NODES (?P<too_big>\\d+) times; nodes of the last decode window's graph (?P<nodes>\\d+)",
+           "says": "{taken} taken, {refused} refused, {stale} stale; {too_big} windows with a graph above LLAMA_DECODE_PLAN_MAX_NODES; the last decode graph has {nodes} nodes"}
+        ]},
+      "lossy_gate": {"where": "eval/lossy_gate's request to llama-server's OpenAI chat route (/v1/chat/completions, streamed; reasoning arrives as delta.reasoning_content): thinking on through the chat template, no prompt cache reuse between problems (the 11-23 gate's evp.py); a reply stopped as a loop has no usage, so its tokens are counted by the server's own tokenizer (POST /tokenize {content} -> {tokens}); the divergence rows by teacher_forced (one completion fills the prefix, then appends of the stride with n_probs top tokens)",
+                     "chat": "/v1/chat/completions", "deltas": ["reasoning_content", "content"], "timings": "timings", "request": {"chat_template_kwargs": {"enable_thinking": true}, "cache_prompt": false},
+                     "forced": "boltbeam.adapters.llama_server_control:teacher_forced", "prefill": {"decode_rows_max": 8, "why": "up to 8 rows a matmul runs llama.cpp's per-token vector kernels, above it the tiled prompt kernels (MMVQ_MAX_BATCH_SIZE / MMVF_MAX_BATCH_SIZE 8: ggml/src/ggml-cuda/mmvq.cuh:3, mmvf.cuh:3, read at ggml-cuda.cu:2300, :2355; llama.cpp 8e23278c7)", "all_rows": "boltbeam.adapters.llama_server_control:prompt_rows", "all_rows_max_k": 256, "all_rows_why": "--rows all: the host mod prompt-logprobs (arkey_ie_mods ca5b1c2, llama.cpp 8e23278c7) returns top-k (k <= 256, its field's hard limit) of the prompt rows predicting tokens prompt_logprobs_from .. _to - 1 only; not in stock llama-server (no prompt-row logits: 'echo' refused, tools/server/server-common.cpp:1269); refuses with -bs; its output buffer holds -b rows", "ubatch": "the server's -ub/--ubatch-size (default 512, common/common.h:480; capped by -b and the context, src/llama-context.cpp:349-352): a prompt runs in ubatches of it, so an append of more rows is split"},
+                     "live_reference_diagnostic": "boltbeam.adapters.llama_server_control:live_reference",
+                     "tokenize": {"path": "/tokenize", "body": "content", "field": "tokens"}}
     },
     "vllm": {
       "adapter": "boltbeam.workflow.tune_vllm",

@@ -29,6 +29,7 @@ from typing import Any, Callable
 from boltbeam.core.shell import split_command
 from boltbeam.collectors import session_ab as sab
 from boltbeam.vocab import SCHEMA_SPEND_PROBE as PROBE
+from boltbeam.core.refused import owner_rows
 
 FILE = "load_probe.json"
 ROUNDS = 4  # stress rounds at most: each new prompt shape can add a graph instance; a round adding none is the plateau
@@ -52,7 +53,7 @@ def out_of_memory(engine:str | None, log:str) -> dict[str, Any]:
   """Whether the engine's log says a GPU allocation failed, by its adapter row (engine None: any engine's row, for a
   record that does not name its engine): {"out_of_memory", "line"}; None when there is no row (unknown, not no)."""
   import json
-  rows = json.loads(ADAPTERS.read_text())["engines"]
+  rows = owner_rows(ADAPTERS)["engines"]
   row = "|".join(f"(?:{r['out_of_memory']})" for e, r in rows.items() if r.get("out_of_memory") and engine in (None, e))
   if not row:
     return {"out_of_memory": None, "line": None}
@@ -66,7 +67,7 @@ def cuda_graphs(engine:str | None, log:str, env:dict[str, str]) -> dict[str, Any
   sizes as ceil(nodes / chunk size)), their sum (chunks: what a cap on graph keys bounds per key) and the chunk size
   they were split at. None: no row for the engine, or no stats line (the switch was off)."""
   import json
-  row = (json.loads(ADAPTERS.read_text())["engines"].get(engine or "") or {}).get("graph_stats")
+  row = (owner_rows(ADAPTERS)["engines"].get(engine or "") or {}).get("graph_stats")
   if not row:
     return None
   most: dict[str, int] = {}
@@ -104,7 +105,7 @@ def log_level(engine:str, env:dict[str, str], argv:list[str]) -> list[str]:
   """The flags that make the engine log its buffer sizes (the engine's row in data/engine_adapters.json, probe_log), or
   none when the command or its environment sets a log level of its own (the user's wins) or the engine has no row."""
   import json
-  row = (json.loads(ADAPTERS.read_text())["engines"].get(engine) or {}).get("probe_log")
+  row = (owner_rows(ADAPTERS)["engines"].get(engine) or {}).get("probe_log")
   if not row or any(a.split("=", 1)[0] in row["given"] for a in argv) or any(k in env for k in row["env"]):
     return []
   return list(row["argv"])
@@ -136,6 +137,33 @@ def low_between(tele, total:float | None, t0:float, t1:float) -> float | None:
   """The lowest free memory sampled in [t0, t1], MiB."""
   used = [x["mem_mib"] for x in list(tele.samples) if x.get("mem_mib") is not None and t0 <= x["t"] <= t1]
   return round(total - max(used), 1) if used and total else None
+
+
+def turns_free(rows:list[dict[str, Any]], samples:list[dict[str, Any]], total:float | None, end:float) -> list[dict[str, Any]]:
+  """Each played turn's lowest free memory, MiB: the samples from its request's first byte to the next turn's (the last
+  turn's: to end), with its prompt and reply token counts (counts, no clock reading). A turn shorter than the sampler's
+  interval has no sample of its own: None, never a neighbour's reading."""
+  out = []
+  for k, r in enumerate(rows):
+    t0, t1 = r["span_ns"][0] / 1e9, (rows[k + 1]["span_ns"][0] / 1e9 if k + 1 < len(rows) else end)
+    used = [s["mem_mib"] for s in samples if s.get("mem_mib") is not None and t0 <= s["t"] <= t1]
+    out.append({"i": r["i"], "prompt_tokens": r.get("prompt_tokens"), "predicted_n": r.get("predicted_n"),
+                "free_low_mib": round(total - max(used), 1) if used and total else None})
+  return out
+
+
+def server_processes(backend:str | None, pgid:int, free:Callable[..., dict] | None = None) -> list[dict[str, Any]] | None:
+  """The driver's per-process memory now (every holder, the server's process group marked server): None with no backend."""
+  if not backend:
+    return None
+  from boltbeam.collectors.providers import gpu_free
+  got = (free or gpu_free)(backend, me=-1)   # me -1: no process is this run's own, so the server is listed too
+  def group(pid:int) -> int | None:
+    try:
+      return os.getpgid(pid)
+    except OSError:
+      return None
+  return [{**h, "server": group(h["pid"]) == pgid} for h in got.get("holders") or []]
 
 
 def stress_lengths(n_batch:int, n_ubatch:int, cap:int) -> list[int]:
@@ -187,12 +215,14 @@ def stress(chat:Callable, url:str, lengths:list[int], low:Callable[[float, float
 
 
 def run(*, out:str, server_argv:str, engine:str = "llama.cpp", session:str | None = None, turns:str | None = None,
-        history:str = "recorded", timeout_s:float = 600.0, name:str | None = None, say:Callable[[str], None] = print, stress_on:bool = False,
+        history:str = "recorded", timeout_s:float = 600.0, name:str | None = None, say:Callable[[str], None] = print, stress_on:bool = False, log_argv:list[str] | None = None,
         machine:Callable[[], tuple[Any, str | None]] | None = None, held:Callable[[str], dict] | None = None,
         cards:Callable[[dict[str, str]], list[tuple[str, Any]]] | None = None) -> dict[str, Any]:
   """Start the server once, read whether it loaded and its free memory, run the session span if given, stop it: the record.
   cards(env): each GPU the server can use, (PCI address, source): their free memory before, at ready and at the end
-  (default: card_sources, on a run that reads this machine; none with a machine given)."""
+  (default: card_sources, on a run that reads this machine; none with a machine given). log_argv: log flags
+  appended whatever the command sets (vram-map: the account needs the engine's lines; the last flag wins). A played session keeps each turn's lowest free
+  (turns_free) and the driver's per-process memory after its last turn (processes)."""
   from boltbeam.adapters.llama_server_control import ServerExited, serve_argv
   from boltbeam.collectors import gpu_telemetry
   from boltbeam.collectors.providers import gpu_free
@@ -202,7 +232,7 @@ def run(*, out:str, server_argv:str, engine:str = "llama.cpp", session:str | Non
     raise sab.Refused(sab._words("bad_server"))
   if refused := sab.slot_refusals(engine, env, argv):
     raise sab.Refused("; ".join(refused))
-  log_flags = log_level(engine, env, argv)  # the level at which the engine logs its buffer sizes, unless the command sets one
+  log_flags = list(log_argv) if log_argv is not None else log_level(engine, env, argv)  # the level at which the engine logs its buffer sizes, unless the command sets one
   per_card = (cards or (card_sources if machine is None else lambda _e: []))(env)
   sess = span = None
   if session:
@@ -239,6 +269,9 @@ def run(*, out:str, server_argv:str, engine:str = "llama.cpp", session:str | Non
             eng["chat"](url, *sab.WARMUP)
             rows = sab.play(eng, url, sess, None, None, history, proc[0].pid, tele, say, span)
             rec["session"] = len(rows) == span[1] - span[0] + 1
+            time.sleep(2 * INTERVAL_S)   # the sampler catches the last turn
+            rec["turn_rows"], rec["session_end_t"] = rows, time.monotonic()
+            rec["processes"] = server_processes(backend, proc[0].pid)
           except Exception as exc:  # noqa: BLE001  the server died or refused mid-session: said, the probe still records
             rec["session"] = False
             rec["failure"] = {"kind": "session", "why": str(exc)[-300:], "exit": exit_words(proc[0].poll())}
@@ -285,6 +318,8 @@ def run(*, out:str, server_argv:str, engine:str = "llama.cpp", session:str | Non
   if log.is_file() and (cg := cuda_graphs(engine, log.read_text(errors="replace"), env)):
     rec["cuda_graphs"] = cg  # the graph cap's chunks for tune (spend headroom graph_cap)
   rec.pop("ready_t", None)
+  if (rows := rec.pop("turn_rows", None)) is not None:
+    rec["turns_free"] = turns_free(rows, samples, total, rec.pop("session_end_t"))
   rec["end"] = sab.now_words()
   sab._write(outdir / FILE, rec)
   return rec

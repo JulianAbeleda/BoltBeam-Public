@@ -1,9 +1,6 @@
 from __future__ import annotations
 
-import json
-import pathlib
-
-from boltbeam.cli._common import _write, _fail, _load_json, _profile, _add_common
+from boltbeam.cli._common import _write, _load_json, _profile, _add_common, _report_output_args, _compare_report
 from boltbeam.roofline.limit import resolve_peak_flops
 
 def _register_roofline(sub) -> None:
@@ -41,44 +38,30 @@ def cmd_roofline_plan(args) -> int:
     dequant_tax_frac=p.get("dequant_tax_frac", 0.14), raw_peak_gbs=p.get("raw_peak_gbs")), args.out)
   return 0
 
-def _register_prefill_roofline(sub) -> None:
-  p = sub.add_parser("prefill-roofline", help="derive a practical packed-prefill roofline from baseline/candidate traces")
+def _prefill_trace_args(p):
   p.add_argument("--baseline", required=True, help="baseline boltbeam.timing_trace.v1/hw_trace.v1 JSON, usually llama.cpp")
   p.add_argument("--candidate", required=True, help="candidate trace with kernel attribution/resources")
   p.add_argument("--wall-trace", default=None, help="optional clean timing trace used to rescale profile attribution")
   p.add_argument("--context", type=int, default=None, help="context length to compare; defaults to the candidate's first context")
   p.add_argument("--peak-gbs", type=float, required=True, help="the traced GPU's HBM peak GB/s")
-  p.add_argument("--out", default=None, help="write roofline report JSON here instead of stdout")
-  p.add_argument("--markdown", default=None, help="optional markdown report path")
+
+
+def _register_prefill_roofline(sub) -> None:
+  p = sub.add_parser("prefill-roofline", help="derive a practical packed-prefill roofline from baseline/candidate traces")
+  _prefill_trace_args(p)
+  _report_output_args(p, "roofline report")
   p.set_defaults(fn=cmd_prefill_roofline)
 
 
 
 def cmd_prefill_roofline(args) -> int:
   from boltbeam.roofline.prefill_roofline import prefill_roofline_markdown, prefill_roofline_report
-  try:
-    report = prefill_roofline_report(
-      _load_json(args.baseline),
-      _load_json(args.candidate),
-      context=args.context,
-      peak_gbs=args.peak_gbs,
-      wall_trace=_load_json(args.wall_trace) if args.wall_trace else None,
-    )
-  except (FileNotFoundError, KeyError, ValueError, json.JSONDecodeError) as exc:
-    return _fail(f"prefill-roofline: {exc}")
-  _write(report, args.out)
-  if args.markdown:
-    pathlib.Path(args.markdown).parent.mkdir(parents=True, exist_ok=True)
-    pathlib.Path(args.markdown).write_text(prefill_roofline_markdown(report))
-  return 0
+  return _compare_report(args, "prefill-roofline", prefill_roofline_report, prefill_roofline_markdown,
+                         files=("wall_trace",), peak_gbs=args.peak_gbs)
 
 def _register_prefill_roofline_ladder(sub) -> None:
   p = sub.add_parser("prefill-roofline-ladder", help="rank packed prefill kernels from raw-HBM floors through llama practical rate")
-  p.add_argument("--baseline", required=True, help="baseline boltbeam.timing_trace.v1/hw_trace.v1 JSON, usually llama.cpp")
-  p.add_argument("--candidate", required=True, help="candidate trace with kernel attribution/resources")
-  p.add_argument("--wall-trace", default=None, help="optional clean timing trace used to rescale profile attribution")
-  p.add_argument("--context", type=int, default=None, help="context length to compare; defaults to the candidate's first context")
-  p.add_argument("--peak-gbs", type=float, required=True, help="the traced GPU's HBM peak GB/s")
+  _prefill_trace_args(p)
   p.add_argument("--scalar-tflops", type=float, default=None,
                  help="optional calibrated scalar/vector FMA throughput; omitted means no scalar-FMA timing floor")
   p.add_argument("--dequant-gops", type=float, default=None,
@@ -87,33 +70,18 @@ def _register_prefill_roofline_ladder(sub) -> None:
                  help="estimated unpack/dequant ops per Q4_K weight value for optional dequant floor")
   p.add_argument("--q6-dequant-ops-per-weight", type=float, default=10.0,
                  help="estimated unpack/dequant ops per Q6_K weight value for optional dequant floor")
-  p.add_argument("--out", default=None, help="write roofline ladder JSON here instead of stdout")
-  p.add_argument("--markdown", default=None, help="optional markdown report path")
+  _report_output_args(p, "roofline ladder")
   p.set_defaults(fn=cmd_prefill_roofline_ladder)
 
 
 
 def cmd_prefill_roofline_ladder(args) -> int:
   from boltbeam.roofline.prefill_roofline_ladder import prefill_roofline_ladder_markdown, prefill_roofline_ladder_report
-  try:
-    report = prefill_roofline_ladder_report(
-      _load_json(args.baseline),
-      _load_json(args.candidate),
-      context=args.context,
-      peak_gbs=args.peak_gbs,
-      wall_trace=_load_json(args.wall_trace) if args.wall_trace else None,
-      scalar_tflops=args.scalar_tflops,
-      dequant_gops=args.dequant_gops,
-      q4_dequant_ops_per_weight=args.q4_dequant_ops_per_weight,
-      q6_dequant_ops_per_weight=args.q6_dequant_ops_per_weight,
-    )
-  except (FileNotFoundError, KeyError, ValueError, json.JSONDecodeError) as exc:
-    return _fail(f"prefill-roofline-ladder: {exc}")
-  _write(report, args.out)
-  if args.markdown:
-    pathlib.Path(args.markdown).parent.mkdir(parents=True, exist_ok=True)
-    pathlib.Path(args.markdown).write_text(prefill_roofline_ladder_markdown(report))
-  return 0
+  return _compare_report(args, "prefill-roofline-ladder", prefill_roofline_ladder_report, prefill_roofline_ladder_markdown,
+                         files=("wall_trace",), peak_gbs=args.peak_gbs,
+                         scalar_tflops=args.scalar_tflops, dequant_gops=args.dequant_gops,
+                         q4_dequant_ops_per_weight=args.q4_dequant_ops_per_weight,
+                         q6_dequant_ops_per_weight=args.q6_dequant_ops_per_weight)
 
 def _register_roofline_theoretical(sub) -> None:
   p = sub.add_parser("roofline-theoretical",
@@ -149,15 +117,14 @@ def cmd_roofline_theoretical(args) -> int:
   bw = target.memory_bandwidth_gbs or args.peak_gbs
   if bw is None and not (args.throughput or args.tiered):
     raise ValueError(f"target {target.target_id} records no memory bandwidth: pass --peak-gbs")
-  if args.throughput:
+  if args.throughput or args.tiered:
     tiers = (calibrated_memory_tiers(target, _load_json(args.memory_profile), dram_gbs=bw)
              if args.memory_profile else registered_memory_tiers(target, dram_gbs=bw))
+  if args.throughput:
     report = throughput_rollup(profile.to_json(), peak_flops=peak_flops, tiers=tiers,
                                prefill_context=args.context, prefill_execution=execution.get("prefill"),
                                decode_execution=execution.get("decode"))
   elif args.tiered:
-    tiers = (calibrated_memory_tiers(target, _load_json(args.memory_profile), dram_gbs=bw)
-             if args.memory_profile else registered_memory_tiers(target, dram_gbs=bw))
     report = tiered_model_roofline(profile.to_json(), peak_flops=peak_flops, tiers=tiers,
                                    context=args.context, execution=execution.get("prefill") or execution or None)
   else:

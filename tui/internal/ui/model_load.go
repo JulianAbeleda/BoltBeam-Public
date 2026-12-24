@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 
 	tea "charm.land/bubbletea/v2"
+
+	"github.com/JulianAbeleda/BoltBeam/tui/internal/jobs"
 )
 
 // scanEngines looks for every engine in the usual folders and saves what was found (Python: screen engines). It
@@ -53,28 +55,16 @@ func (m Model) loadTargets() tea.Cmd {
 func (m Model) detect() tea.Cmd {
 	return func() tea.Msg {
 		d, err := m.client.Detect()
-		if err == nil && d.Profile != nil && d.Profile.Status == "new" {
-			name := "this GPU"
-			if d.Name != nil {
-				name = *d.Name
-			}
-			return detectMsg{count: d.GpuCount, newChip: name}
-		}
-		if err != nil || d.TargetID == nil {
-			if err == nil {
-				return detectMsg{count: d.GpuCount}
-			}
+		if err != nil {
 			return detectMsg{}
 		}
-		driver := ""
-		if d.DriverVersion != nil {
-			driver = *d.DriverVersion
+		if d.Profile != nil && d.Profile.Status == "new" {
+			return detectMsg{count: d.GpuCount, newChip: orText(d.Name, "this GPU")}
 		}
-		multi := ""
-		if d.MultiGpu != nil {
-			multi = *d.MultiGpu
+		if d.TargetID == nil {
+			return detectMsg{count: d.GpuCount}
 		}
-		return detectMsg{id: *d.TargetID, driver: driver, multi: multi, count: d.GpuCount}
+		return detectMsg{id: *d.TargetID, driver: orText(d.DriverVersion, ""), multi: orText(d.MultiGpu, ""), count: d.GpuCount}
 	}
 }
 
@@ -107,14 +97,7 @@ func (m Model) loadRun(id string) tea.Cmd {
 }
 
 func (m Model) loadJob(id string) tea.Cmd {
-	return func() tea.Msg {
-		job, err := m.store.Status(id)
-		if err != nil {
-			return jobMsg{nil, nil}
-		}
-		lines, _ := m.store.Tail(id, 200)
-		return jobMsg{&job, lines}
-	}
+	return m.readJob(id, 200, func(job *jobs.Job, lines []string) tea.Msg { return jobMsg{job, lines} })
 }
 
 // loadReady asks Python whether this machine can compare kernels for the run.
@@ -130,14 +113,7 @@ func (m Model) loadReady(id string) tea.Cmd {
 
 // loadCompare reads the compare job's state and log tail. No job file means no comparison ever ran from here.
 func (m Model) loadCompare(id string) tea.Cmd {
-	return func() tea.Msg {
-		job, err := m.store.Status(compareID(id))
-		if err != nil {
-			return compareJobMsg{nil, nil}
-		}
-		lines, _ := m.store.Tail(compareID(id), 200)
-		return compareJobMsg{&job, lines}
-	}
+	return m.readJob(compareID(id), 200, func(job *jobs.Job, lines []string) tea.Msg { return compareJobMsg{job, lines} })
 }
 
 func (m Model) inspect() tea.Cmd {

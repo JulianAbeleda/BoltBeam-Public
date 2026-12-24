@@ -1,0 +1,32 @@
+{
+ "schema": "boltbeam.step_axes_rows.v1",
+ "note": "The step's axes beside its kernel classes (workflow/step_axes.py; docs/session-map.md 'Step axes'). Engine rows: how a trace says a verify pass's width (tokens in the batch), where a kernel-list match key holds the width, and the server-log lines that say a graph slot was lost or graphs were reused. Vendor rows: the host API calls that are CUDA graph churn. Engines follow their kernel_registry.json `also` chain. Added 2026-11-23: joint test #3's K5P5 miss (3.02 ms a step the map did not hold: kernel-list coverage by width, graph churn, draft passes).",
+ "engines": {
+  "llama.cpp": {
+   "width": {"kernel": "^rms_norm_f32$", "grid_axes": [1, 0],
+             "why": "ggml-cuda norm.cu:562 (b12681 and master 8e23278c7) launches rms_norm_f32 at blocks_num(nrows, nchannels, nsamples): a 2-D input's tokens are its rows (grid x, y = 1), a 3-D per-head norm's its channels (grid y). grid_axes: [per-head axis, 2-D axis]. When any launch of the pass holds a per-head value above 1, the most common such value is the width; else the smallest 2-D value (at one token a per-head norm is (heads, 1, 1), a 2-D one (1, 1, 1)) (2026-11-29: grid y alone read every verify of an Inkling 2 Mini trace as width 1)"},
+   "token_axis": {"default": ["ne", 1], "GGML_OP_FLASH_ATTN_EXT": ["ne", 2], "GGML_OP_CONCAT": ["src_ne", 1, 0],
+                  "why": "ggml tensors are [features, tokens, ...]: a match key's first op holds the batch's tokens at ne[1] (a missing ne[1] is 1); flash attention's query is [head dim, heads, tokens]; a conv-state concat appends the new tokens as its second source's ne[0]"},
+   "log": {"slot_lost": "graph_slots: slot (?P<width>\\d+) could not allocate its compute buffers \\((?P<mib>[0-9.]+) MiB",
+           "graphs_reused": "graphs reused =\\s*(?P<n>\\d+)",
+           "decode": "\\|\\s+eval time =\\s+(?P<ms>[0-9.]+) ms /\\s+(?P<tokens>\\d+) tokens",
+           "draft": "draft acceptance = [0-9.]+ \\(\\s*(?P<accepted>\\d+) accepted /\\s*(?P<drafted>\\d+) generated\\)",
+           "why": "design B's graph slots (one scheduler per ubatch of 1..n tokens: slot n is width n) print a lost slot once; llama-server prints the cumulative graphs reused per task, and per task its decode ('eval time', not 'prompt eval time') then its draft acceptance"}
+  },
+  "basalt": {
+   "log": {"done": "\\bs\\d+ done\\s+pp=(?P<prompt>\\d+)/\\d+c\\b.*?\\btg=(?P<tokens>\\d+) (?P<rate>[0-9.]+)t/s\\b.*?\\bdl=(?P<per_step>[0-9.]+)",
+           "why": "Basalt v0.6.0's console prints one 'sN done' line a request: pp = prompt tokens / cached, tg = tokens and the server-clock generation rate, dl = tokens per verify window (its legend line: 'dl=tokens per window'; docs/running.md:53). dl is printed to 0.1, so steps = tg / dl carry its rounding. session-ab reads the exact window count from the timings instead (decode_windows, Basalt v0.8.0: collectors/replay BASALT_TIMINGS)",
+           "engine_log": "\\[server\\] engine log: (?P<path>\\S+)",
+           "engine_request": "^(?P<stamp>\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d) basalt serve: prompt (?P<prompt>\\d+) tokens = (?P<cached>\\d+) reused \\+ (?P<read>\\d+) read in (?P<prompt_ms>[0-9.]+) ms .*?, (?P<tokens>\\d+) generated in (?P<decode_ms>[0-9.]+) ms .*?, drafts accepted (?P<accepted>\\d+) of (?P<drafted>\\d+)",
+           "engine_why": "the console names its engine log (`[server] engine log: PATH`, one file per model pack, shared by every run of it); per request the engine writes `MM-DD HH:MM:SS basalt serve: prompt N tokens = R reused + P read in X ms (...), G generated in Y ms (...), drafts accepted A of D, ...` in the box's local time (basalt-060 src/program/serve/request_finish.cpp:193-198): the timings its /v1/responses stream does not carry"}
+  }
+ },
+ "vendors": {
+  "nvidia": {
+   "overhead_split_test": "a graph-level trace of the window (nsys --cuda-graph-trace=graph): graph durations against kernels + in-pass gaps",
+   "churn": {"instantiate": "^cudaGraphInstantiate", "destroy": "^cudaGraphExecDestroy$", "capture": "^cudaStreamBeginCapture$",
+             "update": "^cudaGraphExecUpdate$", "eager_launch": "^(cudaLaunchKernel|cudaLaunchKernelExC|cuLaunchKernel|cuLaunchKernelEx)$"},
+   "why": "CUDA runtime/driver names as nsys exports them (a _vN suffix is dropped by the reader): an executable built, freed, a capture begun, an executable patched, a kernel launched outside a graph replay"
+  }
+ }
+}

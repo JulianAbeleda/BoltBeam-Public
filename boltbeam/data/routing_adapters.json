@@ -1,8 +1,11 @@
 {
  "schema": "boltbeam.routing_adapters.v1",
- "about": "How `boltbeam routing MODEL --engine E` gets a routing profile (roofline/routing_profile.py, boltbeam.routing_profile.v1) from each engine: adapter is the module that reads the engine's own record (profile(path, model, n_expert=, corpus=, tokens=)) and, when captures is true, also runs one (capture(...)); from says what --from takes. An engine with no row has no routing source BoltBeam can read; why says so.",
+ "about": "How `boltbeam routing MODEL --engine E` gets a routing profile (roofline/routing_profile.py, boltbeam.routing_profile.v1) from each engine: adapter is the module that reads the engine's own record (profile(path, model, n_expert=, corpus=, tokens=)) and, when captures is true, also runs one (capture(...)); loops: by architecture (general.architecture), how the engine numbers a looped header's visits in its record (profile(..., loop=), the numbering a name the adapter implements), with the engine source that states it; a looped header of an architecture with no row is refused; from says what --from takes. An engine with no row has no routing source BoltBeam can read; why says so.",
  "engines": {
   "llama.cpp": {"adapter": "boltbeam.adapters.routing_llama_cpp", "captures": true,
+                "device_plan_event": "GGML_CUDA_EXT_ROUTE_PLAN",
+                "loops": {"inkling2_loop": {"numbering": "blocks_then_passes",
+                                            "source": "src/models/inkling2-loop.cpp:3-5 (layer_phys: slot s < blocks is block s, else start + (s - blocks) % (end - start)), :24 (n_slot = blocks + (count - 1) x (end - start)), :105-106 (pass p >= 1 of a looped block at slot blocks + (p - 1) x (end - start) + (block - start)), llama.cpp 8e23278c7"}},
                 "from": "an MoE cache trace (LLAMA_MOE_CACHE_TRACE, MCT1)"},
   "strata": {"adapter": "boltbeam.adapters.routing_strata", "captures": false,
              "from": "a --dump-routing trace (counts) or an --expert-profile file (a ranking only, a cross-check)"},

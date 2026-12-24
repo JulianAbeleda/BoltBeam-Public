@@ -54,7 +54,8 @@ FLOORS = pathlib.Path.home() / ".boltbeam" / "noise_floor"  # noise_floor()'s ca
 
 @functools.lru_cache(maxsize=1)
 def table() -> dict[str, Any]:
-  return json.loads(TABLE.read_text())
+  from boltbeam.core.refused import owner_rows   # the table with its owner half (speed_up_owner.json) where present
+  return owner_rows(TABLE)
 
 
 def writer(row:dict[str, Any]):
@@ -354,12 +355,15 @@ def perturbation(engine:str, flags=None, env:dict | None = None) -> dict[str, An
   n = int(setting(flags, env, t["n_max"]) or t["n_max"]["default"])
   b, ub = (int(setting(flags, env, s) or s["default"]) for s in row["own"])  # -ub 0: -b; -b caps -ub
   batch, own = max(base, n + t["plus"]) if on else base, min(b, ub or b) if known else row["unknown"]
-  fill = lambda x: x.format(batch=batch, own=own, base=base, n=n, plus=t["plus"])  # noqa: E731
+  pr, kinds = t.get("proposals") or {}, [k for k in (types or "").split(",") if k]   # the longest proposal: the server's batch holds it + the sampled token
+  drafts = max([n for k in kinds if k in pr.get("draft", ())] + [int(setting(flags, env, f) or f["default"]) for k, f in pr.get("fixed", {}).items() if k in kinds] + ([n] if on and not kinds else []), default=0)
+  served, batch = drafts + 1 > batch, max(batch, drafts + 1)
+  fill = lambda x: x.format(batch=batch, own=own, base=base, n=n, plus=t["plus"], drafts=drafts)  # noqa: E731
   if own == batch:
     raise Refused(f"the setup already runs {engine} at a batch of {batch} tokens, so the declared change to {batch} would change nothing: "
                   "no noise to measure; run the setup at its own batch, or declare another change (threshold.noise.engines)")
   return {**row, "args": {k: [fill(x) for x in v] for k, v in row["args"].items()}, "batch": batch, "rule": fill(t["rule"]), "raised": batch != base,
-          "says": fill(row["says"]) + (f" ({fill(t['says'])})" if batch != base else "")}
+          "says": fill(row["says"]) + (f" ({fill(t['says'] if not served else pr['says'])})" if batch != base else "")}
 
 
 def stamp(f:pathlib.Path) -> list:

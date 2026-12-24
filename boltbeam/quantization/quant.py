@@ -64,7 +64,8 @@ def load_quant_registry(path:str | pathlib.Path | None = None, *, activations:bo
 @functools.lru_cache(maxsize=8)
 def _registry(p:str, _mtime:int, activations:bool) -> dict[str, QuantCapability]:
   """One parse per file version: the roofline asks per GEMM, about a million times for a long replay."""
-  data = json.loads(pathlib.Path(p).read_text())
+  from boltbeam.core.refused import owner_rows   # a table's owner half (formats_owner.json: port-local rows) where present
+  data = owner_rows(p)
   if data.get("schema") != SCHEMA_QUANT_REGISTRY:
     raise ValueError(f"{p} is not a {SCHEMA_QUANT_REGISTRY} registry")
   rows = [r for group in data["weights"].values() for r in group if "capability" in r]

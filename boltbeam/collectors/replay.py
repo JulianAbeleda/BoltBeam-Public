@@ -24,8 +24,11 @@ band. One decode capture at the deepest turn. The ceilings and the table are wor
 """
 from __future__ import annotations
 
+from boltbeam.core.canonical import sha256_file as _sha256
+
 import contextlib
 import hashlib
+import functools
 import json
 import pathlib
 import re
@@ -35,6 +38,7 @@ import urllib.request
 from typing import Any, Callable
 
 from boltbeam.core.shell import split_command
+from boltbeam.core.refused import owner_present, owner_rows
 from boltbeam import formats
 from boltbeam.collectors import gpu_telemetry
 from boltbeam.collectors import prefill as pf
@@ -54,8 +58,23 @@ HEADROOM = 64  # tokens left free under the server's context: the replay stops b
 DECODE_TOKENS = 64  # decode tokens in the deep turn's decode capture
 REQUEST = {"temperature": 0.0, "ignore_eos": True, "cache_prompt": True, "stream": True,
            "stream_options": {"include_usage": True}, "chat_template_kwargs": {"enable_thinking": False}}
+def request_words(effort:str | None = None) -> str:
+  """REQUEST in words, with the top-level reasoning effort when one is sent beside it (thinking_off)."""
+  return REQUEST_WORDS + (f", and reasoning_effort {effort!r} at the top level (the server's /props caps list it)" if effort else "")
+
+
 REQUEST_WORDS = ("greedy, ignore_eos, exactly the trace's reply tokens, prompt cache on, streamed, thinking off in "
                  "the template")
+# session-ab --request: a turn's request fields by mode (max_tokens is the turn's reply length in both). ignore_eos: REQUEST,
+# the default. plain: the 12-20 cross-engine requests (ninfer-measure-20261220 go-10{5,6,7,8}.json: temperature 0, top_k 1,
+# max_tokens, nothing else), streamed with usage for the client's first-token clock: no ignore_eos (llama-server turns it
+# into an EOS logit bias, which the port's device verify picks refuse: prove-moe-1221/program62 "Shared public Go
+# replay"), so a reply may end at the model's end of turn; no thinking switch, so thinking is the template's default.
+REQUEST_MODES = {"ignore_eos": REQUEST, "plain": {"temperature": 0.0, "top_k": 1, "stream": True, "stream_options": {"include_usage": True}}}
+REQUEST_MODE_WORDS = {"ignore_eos": REQUEST_WORDS,
+                      "plain": "greedy (temperature 0, top_k 1), max_tokens the turn's reply length, no ignore_eos (a reply ends at the "
+                               "model's end of turn), no thinking switch (the template's default), streamed with usage: the 12-20 "
+                               "cross-engine requests (ninfer-measure-20261220 go-10{5,6,7,8}.json, sent there unstreamed)"}
 
 
 # --- the llama.cpp server -----------------------------------------------------------------------------------------
@@ -65,16 +84,16 @@ def _post(url:str, body:dict[str, Any], timeout:float = 600.0) -> dict[str, Any]
   return _json_post(url, body, timeout)
 
 
-def stream_chat(url:str, messages:list[dict[str, str]], reply:int, **extra:Any) -> dict[str, Any]:
+def stream_chat(url:str, messages:list[dict[str, str]], reply:int, *, request_mode:str = "ignore_eos", **extra:Any) -> dict[str, Any]:
   """One turn streamed through the OpenAI chat endpoint: the reply text, the timings and usage the server put on
   its chunks, and the client's clock (monotonic) at send, at the last request byte sent (t_sent), first token and
-  last token."""
+  last token. request_mode: the request's fields (REQUEST_MODES)."""
   import http.client
   import urllib.parse
-  body = json.dumps({"messages": messages, "max_tokens": reply, **REQUEST, **extra}).encode()
+  body = json.dumps({"messages": messages, "max_tokens": reply, **REQUEST_MODES[request_mode], **extra}).encode()
   from boltbeam.collectors.replay_semantics import StreamTokens
   tokens = StreamTokens() if extra.get("return_token_ids") else None
-  text, timings, usage, first = [], {}, {}, None
+  text, timings, usage, first, chars = [], {}, {}, None, {"reasoning": None, "content": 0}   # reasoning None: no reasoning delta seen
   where = urllib.parse.urlsplit(url)
   if where.scheme != "http" or where.path not in ("", "/"):
     raise ValueError(f"a replay talks plain HTTP to a server's root: {url}")
@@ -92,18 +111,105 @@ def stream_chat(url:str, messages:list[dict[str, str]], reply:int, **extra:Any) 
       chunk = json.loads(line[5:])
       if tokens is not None:tokens.add(chunk)
       for c in chunk.get("choices") or []:
-        piece = (c.get("delta") or {}).get("content") or (c.get("delta") or {}).get("reasoning_content")
+        d = c.get("delta") or {}
+        piece = d.get("content") or d.get("reasoning_content")
         if piece:
           first = first or time.monotonic()
-          text.append(piece)
+          text.append(piece)   # the saved text joins both channels; the counts keep them apart, a delta with both counted in both
+        if "reasoning_content" in d:
+          chars["reasoning"] = (chars["reasoning"] or 0) + len(d["reasoning_content"] or "")
+        chars["content"] += len(d.get("content") or "")
       timings = chunk.get("timings") or timings
       usage = chunk.get("usage") or usage
   last = time.monotonic()
-  return {"text": "".join(text), "timings": timings, "usage": usage, "t_send": sent, "t_sent": t_sent, "t_first": first or last, "t_last": last,
+  return {"text": "".join(text), "chars": chars, "timings": timings, "usage": usage, "t_send": sent, "t_sent": t_sent, "t_first": first or last, "t_last": last,
           **({"response":tokens.finish(usage)} if tokens is not None else {})}
 
 
 llama_chat = stream_chat  # llama.cpp puts its own timings on the last chunk
+
+
+def forward(url:str, path:str, body:bytes, sink:Callable[[bytes], None] | None = None,
+            headers:dict[str, str] | None = None, *, token_counts:tuple[int,int] | None = None, expected_cache:int = 0) -> dict[str, Any]:
+  """One request sent exactly as given (a recorded agent's body, any OpenAI wire: collectors/wire), each line of the
+  answer passed to sink as it arrives (the recording proxy's client), read back as the reply without its per-request
+  ids (wire.reply), its sha256, the engine's timings (llama.cpp puts them on its last event), the usage and the
+  client's clock as stream_chat keeps it."""
+  import http.client
+  import urllib.parse
+  from boltbeam.collectors import wire
+  where = urllib.parse.urlsplit(url)
+  lines, first = [], None
+  with contextlib.closing(http.client.HTTPConnection(where.hostname, where.port, timeout=3600)) as conn:
+    sent = time.monotonic()
+    conn.request("POST", path, body, {"Content-Type": "application/json", **(headers or {})})
+    t_sent = time.monotonic()
+    resp = conn.getresponse()
+    status, ctype = resp.status, resp.getheader("Content-Type") or "application/json"
+    if sink:
+      sink(("%d|%s" % (status, ctype)).encode())  # the status line first: the proxy answers its client with it
+    for raw in resp:
+      lines.append(raw)
+      if token_counts is None and first is None and status == 200 and any(wire.produced(e) for e in wire.events([raw])):
+        first = time.monotonic()
+      if sink:
+        sink(raw)
+  last = time.monotonic()
+  if token_counts is not None and status == 200:
+    event = wire.completion(lines)
+    usage, timings = event["usage"], event.get("timings")
+    rows, requested = token_counts
+    if not isinstance(timings, dict): raise ValueError("direct completion needs timings")
+    expected = {"prompt_n":rows-expected_cache, "cache_n":expected_cache, "predicted_n":requested}
+    for obj, fields in ((timings, expected), (usage, {"prompt_tokens":rows, "completion_tokens":requested})):
+      for key, n in fields.items():
+        if type(obj.get(key)) is not int or obj[key]!=n:
+          raise ValueError(f"expected {key}={n}, got {obj.get(key)!r}")
+    if "total_tokens" in usage and usage["total_tokens"] != rows + requested:
+      raise ValueError("inconsistent total_tokens")
+    if (expected_cache or "prompt_tokens_details" in usage) and (not isinstance(usage.get("prompt_tokens_details"),dict) or usage["prompt_tokens_details"].get("cached_tokens") != expected_cache):
+      raise ValueError("inconsistent cached_tokens")
+    r = {"text":event["choices"][0]["text"], "reasoning":"", "calls":[]}
+    evs = [event]
+  else:
+    evs = wire.events(lines)
+    r = wire.reply(path, evs) if status == 200 else {"error": b"".join(lines).decode(errors="replace")[-300:]}
+  timings = next((e["timings"] for e in reversed(evs) if isinstance(e.get("timings"), dict)), {})
+  return {"status": status, "reply": r, "text": wire.canonical(r), "sha256": wire.sha256(r), "timings": timings,
+          "usage": wire.usage(evs), "t_send": sent, "t_sent": t_sent, "t_first": first or last, "t_last": last}
+
+
+def token_request(body:Any, *, expected_cache:int = 0) -> tuple[int,int]:
+  """One cold token array, or an explicitly paired extension with an exact cached count."""
+  if isinstance(body, str): body = json.loads(body)
+  if not isinstance(body, dict): raise ValueError("expected direct token request object")
+  ids, reply = body.get("prompt"), body.get("max_tokens")
+  if (not isinstance(ids, list) or not ids or any(type(t) is not int or not 0<=t<2**31 for t in ids)
+      or type(reply) is not int or reply<=0 or type(expected_cache) is not int or not 0<=expected_cache<len(ids)
+      or body.get("cache_prompt") is not (expected_cache>0)
+      or body.get("stream",False) is not False or type(body.get("n",1)) is not int or body.get("n",1)!=1
+      or body.get("echo",False) is not False):
+    raise ValueError("direct /v1/completions requires one integer prompt with declared cache use and positive max_tokens, no stream or echo")
+  return len(ids),reply
+
+
+def llama_raw(url:str, path:str, body:Any, *, expected_cache:int = 0) -> dict[str, Any]:
+  """A recorded request replayed exactly (session-ab on a live recording); a status other than 200 is the arm's failure."""
+  if path.split("?",1)[0].rstrip("/") in ("/v1/completions","/completions","/completion") and path!="/v1/completions":
+    raise ValueError("direct token replay requires exactly /v1/completions")
+  counts = token_request(body,expected_cache=expected_cache) if path == "/v1/completions" else None
+  got = forward(url, path, body.encode() if isinstance(body, str) else json.dumps(body).encode(),
+                **({"token_counts":counts,"expected_cache":expected_cache} if counts else {}))
+  if got["status"] != 200:
+    raise RuntimeError(f"HTTP {got['status']} on {path}: {got['reply'].get('error')}")
+  if counts:
+    # llama.cpp server-common.cpp serializes this pair only when n_draft_tokens > 0.
+    tm=got["timings"]
+    if "draft_n" not in tm and "draft_n_accepted" not in tm:
+      got["timings"]=dict(tm,draft_n=0,draft_n_accepted=0)
+    elif not all(type(tm.get(k)) is int for k in ("draft_n","draft_n_accepted")) or not 0<=tm["draft_n_accepted"]<=tm["draft_n"]:
+      raise ValueError("invalid or incomplete draft counters")
+  return got
 
 
 def llama_tokenize(url:str, text:str) -> list[int]:
@@ -136,22 +242,95 @@ def flag_value(argv:list[str], names:tuple[str, ...]) -> str | None:
   return got
 
 
+PROMPT_SLACK = 2  # tokens: how far an engine log's prompt count may sit from the client's (engine_log_timings)
+
+
+def engine_log_timings(arm:dict[str, Any], server_log:pathlib.Path, engine:str | list[str] | None) -> list[dict[str, Any]]:
+  """An arm's turns with the timings its stream did not carry filled from the engine's own per-request log (data row
+  step_axes.json engines.<key>.log.engine_request, the log named by the server log's engine_log line): a turn takes the
+  line of its prompt tokens and token count written inside the arm's run (start..end, the box's local time). A turn that
+  has its timings, or finds no line, is left as it is (llama_turns then refuses it by index). Unchanged for an engine
+  with no such row."""
+  import datetime
+  import re
+  from boltbeam.collectors.time_budget import step_axes_row
+  row = (step_axes_row(engine).get("log") or {}) if engine else {}
+  turns = arm.get("turns") or []
+  if not row.get("engine_request") or not row.get("engine_log") or all((t.get("timings") or t).get("prompt_ms") is not None for t in turns):
+    return turns
+  m = re.search(row["engine_log"], server_log.read_text(errors="replace")) if server_log.is_file() else None
+  path = pathlib.Path(m["path"]) if m else None
+  t0, t1 = ((arm.get(k) or {}).get("at") for k in ("start", "end"))
+  if path is None or not path.is_file() or not t0 or not t1:
+    return turns
+  start, end = datetime.datetime.fromisoformat(t0), datetime.datetime.fromisoformat(t1)
+  got = []
+  for line in path.read_text(errors="replace").splitlines():
+    if (x := re.search(row["engine_request"], line)):
+      for year in (start.year, end.year):   # the stamp has no year: the run's own (a run across new year: either)
+        try:
+          at = datetime.datetime.strptime(f"{year}-{x['stamp']}", "%Y-%m-%d %H:%M:%S").replace(tzinfo=start.tzinfo)
+        except ValueError:
+          continue
+        if start <= at <= end:
+          got.append(x)
+          break
+  # two passes so a near line never takes another turn's exact one: prompt and token count equal first; then the
+  # engine's prompt count a token or two off the client's (a re-tokenized boundary: Basalt logs "-1 tokens") or its
+  # generated count short of the client's (what the server adds after a forced end), the nearest prompt, in time order
+  need = [i for i, t in enumerate(turns) if (t.get("timings") or t).get("prompt_ms") is None]
+  pick = {}
+  for exact in (True, False):
+    for i in need:
+      if i in pick:
+        continue
+      pt, n = turns[i].get("prompt_tokens"), turns[i].get("predicted_n")
+      near = [x for x in got if pt is not None and (int(x["prompt"]) == pt and int(x["tokens"]) == n if exact else
+                                                   abs(int(x["prompt"]) - pt) <= PROMPT_SLACK)]
+      if near:
+        x = min(near, key=lambda x: abs(int(x["prompt"]) - pt))
+        got.remove(x)
+        pick[i] = x
+  out = []
+  for i, t in enumerate(turns):
+    if (x := pick.get(i)) is not None:
+        pt, n = t.get("prompt_tokens"), t.get("predicted_n")
+        t = {**t, "prompt_ms": float(x["prompt_ms"]), "predicted_ms": float(x["decode_ms"]), "prompt_n": int(x["read"]),
+             "cache_n": int(x["cached"]), "draft_n": int(x["drafted"]), "draft_accepted": int(x["accepted"]), "timings_from": "engine_log",
+             **({"engine_prompt": int(x["prompt"])} if int(x["prompt"]) != pt else {}),
+             **({"engine_tokens": int(x["tokens"])} if int(x["tokens"]) != n else {}),
+             **({"timings": None} if "timings" in t else {})}   # llama_turns reads a nested timings dict first
+    out.append(t)
+  return out
+
+
+def arm_turns(arm:dict[str, Any], folder:str | pathlib.Path, engine:str | list[str] | None) -> list[dict[str, Any]]:
+  """A session-ab arm's turns for llama_turns, a stream without timings filled from the engine's own log
+  (engine_log_timings; the arm's server log in folder by session_ab.log_of; an arm with no block / attempt as it is)."""
+  from boltbeam.collectors.session_ab import log_of
+  return engine_log_timings(arm, log_of(folder, arm), engine) if {"block", "attempt"} <= set(arm) else arm.get("turns") or []
+
+
 def llama_turns(turns:list[dict[str, Any]]) -> list[dict[str, Any]]:
   """A session's turns as the session map reads them, from llama-server's own per-request timings (a driver's `timings`
   dict, or the same fields on the turn as session-ab records them): prompt_ms and decode_ms (predicted_ms) place a traced
   turn's prefill and decode on the trace (time_budget.turn_windows) by its span_ns (the driver's request span on the
   host's monotonic clock; None untraced); tokens, accepted and drafted are predicted_n, draft_n_accepted (draft_accepted)
-  and draft_n; depth is the context at the decode's middle (cache_n + prompt_n + predicted_n / 2); `win` is the capture
-  window a traced driver tagged. A turn with no timings is refused, by index."""
+  and draft_n; steps the engine's own verify-step count where its timings give one (decode_steps); depth is the context at the decode's middle (cache_n + prompt_n + predicted_n / 2); `win` is the capture
+  window a traced driver tagged; ttft_ms, send_ms and prompt_tokens, the client's readings, kept where the turn has
+  them (session-ab's; the session map's time to first token). A turn with no timings is refused, by index."""
   out = []
   for t in turns:
     tm = t.get("timings") or t
-    if "predicted_ms" not in tm or "prompt_ms" not in tm:
+    if tm.get("predicted_ms") is None or tm.get("prompt_ms") is None:
       raise ValueError(f"turn {t.get('i')}: no prompt_ms and predicted_ms (llama-server's per-request timings are needed)")
     n = int(tm["predicted_n"])
     out.append({"i": t.get("i"), "window": t.get("win"), "span_ns": t.get("span_ns"), "prompt_ms": float(tm["prompt_ms"]), "decode_ms": float(tm["predicted_ms"]),
                 "tokens": n, "accepted": int(tm.get("draft_n_accepted", tm.get("draft_accepted")) or 0), "drafted": int(tm.get("draft_n") or 0),
-                "prompt_n": int(tm.get("prompt_n") or 0), "depth": int(tm.get("cache_n") or 0) + int(tm.get("prompt_n") or 0) + n // 2})
+                **({"cache_n":int(tm["cache_n"])} if tm.get("cache_n") is not None else {}),
+                "prompt_n": int(tm.get("prompt_n") or 0), "depth": int(tm.get("cache_n") or 0) + int(tm.get("prompt_n") or 0) + n // 2,
+                **({"steps": int(tm["decode_steps"])} if tm.get("decode_steps") is not None else {}),   # the engine's own verify steps (Basalt's decode windows)
+                **{q: t[q] for q in ("ttft_ms", "send_ms", "prompt_tokens") if t.get(q) is not None}})   # the client's clock (session-ab): session_map.ttft_view
   return out
 
 
@@ -249,6 +428,18 @@ def _attention(found:dict[str, Any]) -> dict[str, int]:
   return out
 
 
+def thinking_off(url:str, maps:str | None = None) -> dict[str, Any]:
+  """How the request's thinking off (REQUEST's template kwarg) reaches the server, read once from GET /props
+  chat_template_caps: the top-level reasoning_effort "none" goes too when they say supports_reasoning_effort with "none"
+  among reasoning_effort_levels (llama.cpp reads it into the template's kwargs: tools/server/server-common.cpp:1642-1652;
+  /props: server-context.cpp:5736). maps: what the server does with the kwarg itself, said by its adapter."""
+  props = _get_json(url + "/props")   # {}: it did not answer, and the caps are unknown (none sent)
+  caps = {k: (props.get("chat_template_caps") or {}).get(k) for k in ("supports_reasoning_effort", "reasoning_effort_levels")} if props else None
+  send = "none" if caps and caps["supports_reasoning_effort"] is True and "none" in (caps["reasoning_effort_levels"] or []) else None
+  return {"asked": "off", "effort_sent": send, "caps": caps, "request": {"reasoning_effort": send} if send else {}, "words": request_words(send),
+          **({} if props else {"props": "not read"}), **({"server_maps": maps} if maps else {})}
+
+
 def llama_bench_flags(s:dict[str, Any]) -> list[str]:
   """llama-bench flags that match the server's configuration (FLAGS): cache types, chunk, flash attention and placement."""
   return [x for key in FLAGS if s.get(key) is not None for x in (FLAGS[key][0], BENCH_FORM.get(key, str)(s[key]))]
@@ -282,10 +473,10 @@ def vllm_timings(before:dict[str, float], after:dict[str, float]) -> dict[str, A
           **({"speculative": {**spec, "acceptance": spec["accepted_tokens"] / spec["draft_tokens"]}} if spec["draft_tokens"] > 0 else {})}
 
 
-def vllm_chat(url:str, messages:list[dict[str, str]], reply:int, *, token_evidence:bool = False) -> dict[str, Any]:
+def vllm_chat(url:str, messages:list[dict[str, str]], reply:int, *, token_evidence:bool = False, **mode:Any) -> dict[str, Any]:
   model = json.loads(urllib.request.urlopen(url + "/v1/models", timeout=60).read())["data"][0]["id"]
   before = vllm_metrics(url)
-  got = stream_chat(url, messages, reply, model=model, **({"return_token_ids": True} if token_evidence else {}))
+  got = stream_chat(url, messages, reply, model=model, **mode, **({"return_token_ids": True} if token_evidence else {}))
   got["timings"] = vllm_timings(before, vllm_metrics(url))
   if token_evidence:
     usage=got["response"]["usage"];timings=got["timings"]
@@ -350,18 +541,100 @@ def vllm_env(argv:list[str]) -> dict[str, str]:
   return {**os.environ, **ec.venv_env(argv[0]), **vd.RUN_ENV, "HF_HUB_OFFLINE": "1"}
 
 
-REPLAY_ENGINES: dict[str, dict[str, Callable[..., Any]]] = {
-  "llama.cpp": {"chat": llama_chat, "tokenize": llama_tokenize, "detokenize": llama_detokenize,
+# --- the NInfer server (ref-engines/ninfer 06013e643 apps/serve, Apache-2.0) ----------------------------------------------
+# Its chat reply carries llama.cpp's timing keys (src/serve/openai_chat_response.cpp:54-90; a stream with include_usage puts
+# them on the usage chunk, :417-420). It requires `model` (openai_chat_request.cpp:837-841). Its own step count is not on the
+# reply: GET /metrics counters read before and after a turn (one request at a time: the deltas are the turn's) give it.
+NINFER_METRICS = {"rounds": "ninfer_spec_decode_rounds_total", "bypass": "ninfer_spec_decode_bypass_steps_total",
+                  "fallback": "ninfer_spec_decode_fallback_steps_total", "decoded": "ninfer_decode_tokens_total",
+                  "drafted": "ninfer_spec_decode_draft_tokens_total", "accepted": "ninfer_spec_decode_accepted_tokens_total"}
+NINFER_STEPS = ("a step is one target forward: a verification round, a bypass step (a grant, zero drafts verified) or a fallback "
+                "step (no grant), docs/serving.md:989; spec_decode rounds + bypass + fallback, the decode batch rounds of its "
+                "throughput record (ninfer-measure-20261220 dflash203.requests.jsonl: 424 + 7 + 2 = 433); drafting off: one a "
+                "decode token (ninfer_decode_tokens_total: outputs after the first, docs/serving.md:987). Its rate's denominator "
+                "is predicted_n - 1 (src/serve/openai_chat_response.cpp:67), as llama.cpp's")
+NINFER_UNKNOWN = {   # what the server does not read or report, by the field session-ab would use
+  "ignore_eos": "not read by ninfer-serve (src/serve/openai_chat_request.cpp reads no such field and ignores unknown ones): "
+                "a reply ends at the model's end of turn, so predicted_n can be below reply_wanted",
+  "cache_prompt": "not read: prefix reuse is the server's context_cache.prefix_reuse setting (docs/startup-configuration.md)",
+  "draft_sources": "no per-source draft counts: draft_n and draft_n_accepted are the request's totals"}
+
+
+def ninfer_metrics(url:str) -> dict[str, float]:
+  """NInfer's counters (NINFER_METRICS) from GET /metrics (src/serve/metrics.cpp:122-148), summed over their labels."""
+  text = urllib.request.urlopen(url + "/metrics", timeout=60).read().decode()
+  return {k: sum(float(l.rsplit(" ", 1)[1]) for l in text.splitlines() if l.startswith((name + " ", name + "{"))) for k, name in NINFER_METRICS.items()}
+
+
+def ninfer_turn(send:Callable[..., dict[str, Any]], url:str, *a:Any, **kw:Any) -> dict[str, Any]:
+  """A turn sent (stream_chat naming the served model, or ninfer_raw), its timings the reply's own and its steps from the
+  /metrics deltas around it (NINFER_STEPS): decode_steps, and the rounds, bypass and fallback steps kept apart (spec_rounds,
+  spec_bypass, spec_fallback); draft_n and draft_n_accepted from the deltas when the reply leaves them out (it does at
+  zero drafts, openai_chat_response.cpp:85-88). A reply with no timings is refused by name."""
+  before = ninfer_metrics(url)
+  got = send(url, *a, **({"model": served_model(url)} if send is stream_chat else {}), **kw)
+  d = {k: int(round(v - before[k])) for k, v in ninfer_metrics(url).items()}
+  tm = dict(got.get("timings") or {})
+  if tm.get("predicted_ms") is None or tm.get("prompt_ms") is None:
+    raise RuntimeError("ninfer: the reply carried no timings (a stream needs stream_options.include_usage)")
+  spec = d["rounds"] + d["bypass"] + d["fallback"]
+  tm.setdefault("draft_n", d["drafted"]); tm.setdefault("draft_n_accepted", d["accepted"])
+  return {**got, "timings": {**tm, "decode_steps": spec or d["decoded"], "spec_rounds": d["rounds"], "spec_bypass": d["bypass"],
+                             "spec_fallback": d["fallback"], "timings_from": "the reply's timings; steps from GET /metrics deltas"}}
+
+
+def ninfer_raw(url:str, path:str, body:Any, **kw:Any) -> dict[str, Any]:
+  """A recorded request sent as recorded, with the served model named when the body names none (NInfer requires it)."""
+  doc = json.loads(body) if isinstance(body, (str, bytes)) else dict(body)
+  if "model" not in doc:
+    doc["model"] = served_model(url)
+  return llama_raw(url, path, doc, **kw)
+
+
+def ninfer_ready(url:str) -> bool:
+  """GET /health 200 {"status": "ok"} while the service is available (src/serve/http_server.cpp:432-436)."""
+  return _get_json(url + "/health").get("status") == "ok"
+
+
+NINFER_LOAD_LOG = {"line": r"engine ready \| [^|]+\| total (?P<sec>[\d.]+)s",
+                   "means": "the engine's start to ready: weights, graph calibration and runtime (src/product/logging/startup_log.cpp:351)"}
+
+
+@functools.lru_cache(maxsize=None)
+def served_model(url:str) -> str:
+  """The served model's name (GET /v1/models data[0].id), once a server: Basalt up to c480706b refuses a chat with no model."""
+  return json.loads(urllib.request.urlopen(url + "/v1/models", timeout=60).read())["data"][0]["id"]
+
+
+LLAMA_HEALTH_READY = ("llama-server answers every request, /health among them, 503 'Loading model' until the model is loaded "
+                      "(tools/server/server-http.cpp:395-408; is_ready set at tools/server/server.cpp:754, llama.cpp 8e23278c7)")
+LLAMA_LOAD_LOG = {"line": r"(?m)^(?P<min>\d+)\.(?P<s>\d{2})\.(?P<ms>\d{3})\.(?P<us>\d{3}) I srv +\S+: model loaded\s*$",
+                  "means": "the server's own clock from its log's start to 'model loaded' (the M.SS.mmm.uuu prefix, "
+                           "common/log.cpp:125-134, on by default at common/common.cpp:412-413; tools/server/server.cpp:756, llama.cpp 8e23278c7)"}
+VLLM_LOAD_LOG = {"line": r"Model loading took \S+ GiB memory and (?P<sec>[\d.]+) seconds",
+                 "means": "the model's load, time_before_load to time_after_load (v1/worker/gpu_model_runner.py:5075-5092, vLLM 0.33.0)"}
+
+
+REPLAY_ENGINES: dict[str, dict[str, Any]] = {
+  "llama.cpp": {"chat": llama_chat, "health_ready": LLAMA_HEALTH_READY, "load_log": LLAMA_LOAD_LOG, "raw": llama_raw, "tokenize": llama_tokenize, "detokenize": llama_detokenize,
+                "tripwire_arm": "LLAMA_ARCHIVE_TRIPWIRE_ARM", "host_marks_min_tokens": "LLAMA_HOST_MARKS_MIN_TOKENS",
                 "settings": llama_settings, "served": llama_served, "weight_path": llama_weight_path, "attention_paths": llama_attention_paths,
                 "formats": lambda s, weights: pf.llama_formats(s.get("type_k"), weights), "bench_flags": llama_bench_flags,
                 # the one GPU a server command keeps to (split mode none: its main GPU); None, it may use them all
-                "gpus": lambda argv: [int(flag_value(argv, ("-mg", "--main-gpu")) or 0)]
+                "reasoning": thinking_off, "gpus": lambda argv: [int(flag_value(argv, ("-mg", "--main-gpu")) or 0)]
                 if flag_value(argv, ("-sm", "--split-mode")) == "none" else None},
-  "vllm": {"chat": vllm_chat, "tokenize": vllm_tokenize, "detokenize": vllm_detokenize, "settings": vllm_settings, "served": vllm_served,
+  "vllm": {"chat": vllm_chat, "health_ready": "vLLM serves HTTP only once its engine is built, the model loaded (entrypoints/launchers/api_server/entry.py:190-196, vLLM 0.33.0)",
+           "load_log": VLLM_LOAD_LOG, "tokenize": vllm_tokenize, "detokenize": vllm_detokenize, "settings": vllm_settings, "served": vllm_served,
            "weight_path": lambda quant: (formats.row(quant) or {}).get("vllm_path", "bf16"),
            "attention_paths": vllm_attention_paths, "formats": lambda s, weights: pf.vllm_formats(weights, {"kv_cache_dtype": s.get("type_k")}),
            "env": vllm_env, "version": lambda url: vllm_version(url),
            "gpus": lambda argv: [0] if int(flag_value(argv, ("-tp", "--tensor-parallel-size")) or 1) == 1 else None},
+  # no /tokenize route (src/serve/http_server.cpp:432-489): --save-replies keeps the text, the ids are its --request-log-jsonl's
+  # generated_token_ids (src/serve/request_log.cpp:637); enable_thinking in chat_template_kwargs is honoured (openai_chat_request.cpp:754-779)
+  "ninfer": {"chat": functools.partial(ninfer_turn, stream_chat), "raw": functools.partial(ninfer_turn, ninfer_raw), "ready": ninfer_ready,
+             "health_ready": "ninfer-serve listens only once its engine is ready (log 'engine ready' then 'listening on', ninfer-measure-20261220 off01.server:64,70)",
+             "load_log": NINFER_LOAD_LOG, "unknown": NINFER_UNKNOWN, "steps": NINFER_STEPS,
+             "gpus": lambda argv: [int(g)] if (g := flag_value(argv, ("--device",)) or "0").isdigit() else None},
 }
 
 
@@ -379,7 +652,10 @@ def server_gpus(run:pathlib.Path, provider:str, argv:list[str]) -> dict[str, Any
           "why": f"the server {where} and the telemetry samples GPU 0 alone, so its clock scales no turn's peaks"}
 
 
-def engine(provider:str) -> dict[str, Callable[..., Any]]:
+REPLAY_NEEDS = ("settings", "weight_path", "attention_paths", "formats")   # Adapter fields read by workflow/replay.
+
+
+def engine(provider:str) -> dict[str, Any]:
   if provider not in REPLAY_ENGINES:
     raise RuntimeError(f"a replay runs on {', '.join(REPLAY_ENGINES)}; {provider} has no replay adapter")
   return REPLAY_ENGINES[provider]
@@ -419,13 +695,6 @@ def running_servers(ps:Callable[[], str] | None = None) -> list[list[str]]:
   return out
 
 
-def _sha256(path:pathlib.Path) -> str:
-  h = hashlib.sha256()
-  with path.open("rb") as f:
-    for block in iter(lambda: f.read(1 << 20), b""):
-      h.update(block)
-  return h.hexdigest()
-
 
 def _version(binary:pathlib.Path) -> str | None:
   try:
@@ -453,19 +722,14 @@ def build_metadata(provider:str, version:str | None, log:str = "", live:str | No
   if provider == "vllm":
     if live:
       return {"build": live}
-    row = json.loads((pathlib.Path(__file__).resolve().parents[1] / "data" / "engine_adapters.json").read_text())["engines"]["vllm"]
+    row = owner_rows(pathlib.Path(__file__).resolve().parents[1] / "data" / "engine_adapters.json")["engines"]["vllm"]
     m = re.search(row["version_words"], log)
     return {"build": m.group(1)} if m else {}
   return {}
 
 
 def model_of(argv:list[str]) -> str | None:
-  for i, a in enumerate(argv):
-    if a in ("-m", "--model") and i + 1 < len(argv):
-      return argv[i + 1]
-    if a.startswith("--model="):
-      return a.split("=", 1)[1]
-  return None
+  return flag_value(argv, ("-m", "--model"))
 
 
 # --- step 4 -------------------------------------------------------------------------------------------------------
@@ -601,8 +865,10 @@ def measure(run:pathlib.Path, provider:str, *, root=None, say:Callable[[str], No
     return collect(run,provider=provider,say=say)
   from boltbeam.core.canonical import pretty_json
   from boltbeam.vocab import SCHEMA_TIMING_TRACE
-  manifest = load_manifest(run)
   eng = engine(provider)
+  if lacks := [k for k in REPLAY_NEEDS if k not in eng]:   # session-ab needs only chat (and tokenize to save replies); this step reads the server's settings too
+    raise RuntimeError(f"replay on {provider}: its adapter has no {', '.join(lacks)} reader (collectors/replay.REPLAY_ENGINES); session-ab replays on it")
+  manifest = load_manifest(run)
   if token_evidence and provider!="vllm":raise ValueError("replay token evidence requires the vLLM response adapter")
   responses=[]
   response_path=run / "replay_responses.json"
@@ -770,3 +1036,6 @@ def _decode_flags(flags:list[str]) -> list[str]:
     out.append(flags[i])
     i += 1
   return out
+
+
+_basalt = owner_present("boltbeam.collectors.replay_basalt")   # the Basalt server adapter (a reference engine, owner): registers REPLAY_ENGINES["basalt"] where present

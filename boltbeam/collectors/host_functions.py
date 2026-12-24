@@ -18,7 +18,10 @@ each context depth, and, with a capture of the same run, the part of each functi
                ranks the functions by their idle part. No covered turn: the idle part is unknown, with its test.
     checks     steps (the timer's against the engine's step rule, per turn), clock (launch calls inside timed records),
                closes (bookkeeping: the rows sum to the window and the idle rows to the idle time, by construction).
-    overhead   a capture's or the timer's cost on the step, with replay_overhead's words and verdict."""
+    overhead   a capture's or the timer's cost on the step, with replay_overhead's words and verdict.
+    prompt     per turn, the prompt window (the first call of the row's prompt.scope, once a ubatch, to the decode's
+               start), folded the same way: exclusive ms a ubatch by function, x ubatches = seconds a turn, ranked; the
+               rows sum to the window (prompt_closes) and the ubatches cover the prompt's tokens (ubatch_check)."""
 from __future__ import annotations
 
 import bisect
@@ -39,12 +42,17 @@ DEVICE_COPIES = ("DtoD", "memset")  # copies the GPU does on its own; a host cop
 IDLE_TEST = "idle share unknown, test: one traced window (the timer under the GPU capture) at this depth and configuration"
 
 
-def row(engine:str, release:str) -> dict[str, Any]:
-  """The engine's rows for one release (data/host_functions.json); none is refused by name."""
+def row(engine:str, release:str, seen:tuple = ()) -> dict[str, Any]:
+  """The engine's rows for one release (data/host_functions.json); none is refused by name. A release row's `also` names
+  the release it extends: that row's keys and functions, its own keys over them and its own functions after (one symbol once)."""
   rows = json.loads(DATA.read_text())["engines"].get(engine) or {}
-  if release not in rows:
-    raise Refused(f"no host-function rows for {engine} {release} (data/host_functions.json has {', '.join(rows) or 'none'})")
-  return rows[release]
+  if release not in rows or release in seen:
+    raise Refused(f"no host-function rows for {engine} {release} (data/host_functions.json has {', '.join(rows) or 'none'}{'; a cycle of also rows' if release in seen else ''})")
+  r = rows[release]
+  if not (b := row(engine, r["also"], (*seen, release)) if r.get("also") else None):
+    return r
+  own = {f["symbol"] for f in r.get("functions") or []}
+  return {**b, **r, "functions": [f for f in b["functions"] if f["symbol"] not in own] + (r.get("functions") or [])}
 
 
 def read(lines:Iterable[str], name:str) -> dict[int, list[tuple[int, int, str, int]]]:
@@ -142,10 +150,75 @@ def fold(threads:dict[int, list], turns:list[dict[str, Any]], row:dict[str, Any]
     # each launch call in the window must lie inside a timed record: the two clocks agree
     clock = [len(ls), sum(any(recs[j][0] <= a and e <= -recs[j][1] for j in _chain(bisect.bisect_right(starts, a) - 1, parent)) for a, e in ls)] if seen else None
     out.append({**{k: t[k] for k in ("i", "depth", "expect_steps") if k in t}, "steps": sum(key[i] == f"{scope}@{names[0]}" for i in range(first, hi)),
-                "window_ns": w1 - w0, "ns": dict(ex), UNATTRIBUTED: w1 - w0 - covered[0], "clock": clock,
+                "window_ns": w1 - w0, "ns": dict(ex), UNATTRIBUTED: w1 - w0 - covered[0], "clock": clock, "calls": dict(collections.Counter(key[i] for i in range(first, hi))),
                 "idle": {"window_ns": on(w0, w1), "ns": dict(ix), UNATTRIBUTED: on(w0, w1) - covered[1]} if seen else None})
   fired = {r[2] for v in threads.values() for r in v}
   return {"schema": SCHEMA, "turns": out, "skipped": skipped, "never_fired": sorted({f["label"] for f in row.get("functions", []) if "off" not in f} - fired)}
+
+
+PROMPT_TEST = "the row names no prompt scope: add prompt.scope (the label called once a ubatch) to the release's row in data/host_functions.json"
+
+
+def prompt_fold(threads:dict[int, list], turns:list[dict[str, Any]], row:dict[str, Any]) -> dict[str, Any]:
+  """Each turn's prompt window on the decode thread: from its first call of the row's prompt scope (the label called
+  once a ubatch) inside the turn's span to the start of its first `start` call (the decode's start), folded as fold()
+  folds a window. A ubatch is one prompt-scope call on the first-named context. lead_ns: from the span's start (the
+  request sent) to the first ubatch. A turn with no prompt-scope call, or no decode start after it, is skipped by name."""
+  if not (p := (row.get("prompt") or {}).get("scope")):
+    raise Refused(PROMPT_TEST)
+  recs = sorted(max(threads.values(), key=lambda v: sum(r[2] == row["scope"]["label"] for r in v), default=[]))
+  starts, wins, skipped = [r[0] for r in recs], [], []
+  for t in turns:
+    lo, hi = (bisect.bisect_left(starts, x) for x in t["span_ns"])
+    first = next((i for i in range(lo, hi) if recs[i][2] == p), None)
+    end = next((i for i in range(first, hi) if recs[i][2] == row["start"]), None) if first is not None else None
+    if end is None:
+      skipped.append(f"turn {t.get('i')}: " + (f"no {p} call in its span" if first is None else f"no {row['start']} call after its first {p} call"))
+      continue
+    wins.append({**t, "window": [recs[first][0], recs[end][0]], "lead_ns": recs[first][0] - t["span_ns"][0]})
+  got = fold(threads, wins, row)
+  unit = f"{p}@{row['scope']['names'][0]}"
+  for t, w in zip(got["turns"], wins):
+    t.update({k: w[k] for k in ("lead_ns", "tokens", "ubatch") if k in w}, ubatches=t["calls"].get(unit, 0), scope=p, unit=unit)
+  return {**got, "skipped": got["skipped"] + skipped}
+
+
+def prompt_points(folded:dict[str, Any], *, trace:str) -> list[dict[str, Any]]:
+  """Per turn, its prompt window per ubatch: each function's exclusive ms a ubatch, its calls a ubatch, and its seconds
+  in the turn (ms a ubatch x ubatches), ranked by seconds; `unattributed` beside. The rows and `unattributed` sum to the
+  window, in integer ns (prompt_closes). Wall time on the host thread, not its part in GPU-idle gaps (that is the capture's)."""
+  out = []
+  for t in folded["turns"]:
+    n = t["ubatches"]
+    if not n:
+      out.append({**{k: t.get(k) for k in ("i", "depth")}, "ubatches": 0, "label": "measured", "source": trace, "refused": f"turn {t.get('i')}: no {t['unit']} call in its prompt window"})
+      continue
+    ns = {**t["ns"], UNATTRIBUTED: t[UNATTRIBUTED]}
+    calls = t["calls"]
+    rank = [{"part": k, "ms_per_ubatch": v / n / 1e6, "calls_per_ubatch": calls.get(k, 0) / n, "s_per_turn": v / 1e9, "label": "measured", "source": trace}
+            for k, v in sorted(ns.items(), key=lambda kv: -kv[1])]
+    out.append({**{k: t.get(k) for k in ("i", "depth", "tokens", "ubatch", "lead_ns")}, "ubatches": n, "unit": t["unit"], "label": "measured", "source": trace, "window_ns": t["window_ns"],
+                "parts_ns": ns, "ms_per_ubatch": t["window_ns"] / n / 1e6, "window_s": t["window_ns"] / 1e9, "rank": rank})
+  return out
+
+
+def prompt_closes(pts:list[dict[str, Any]]) -> dict[str, Any]:
+  """Bookkeeping, as closes(): the prompt rows and `unattributed` sum to each turn's prompt window, in integer ns."""
+  got = [p for p in pts if "parts_ns" in p]
+  off = [f"turn {p.get('i')}: rows {sum(p['parts_ns'].values()):,} ns against {p['window_ns']:,} ns" for p in got if sum(p["parts_ns"].values()) != p["window_ns"]]
+  return {"check": "prompt function rows sum to host time", "ok": bool(got) and not off,
+          "why": "; ".join(off) if off else "no prompt window" if not got else f"rows + {UNATTRIBUTED} = the prompt window at {len(got)} turn(s), to the ns"}
+
+
+def ubatch_check(pts:list[dict[str, Any]]) -> dict[str, Any] | None:
+  """The timer's ubatches cover the prompt: at least ceil(tokens / ubatch) (each ubatch holds at most `ubatch` tokens; the
+  engine may cut more, at its batch edges). None when a turn lacks its prompt tokens or the ubatch size (the record does not say)."""
+  got = [p for p in pts if "parts_ns" in p]
+  if not got or any(not isinstance(p.get("tokens"), int) or not isinstance(p.get("ubatch"), int) for p in got):
+    return None
+  off = [f"turn {p.get('i')}: {p['ubatches']} ubatches for {p['tokens']:,} tokens at {p['ubatch']} a ubatch" for p in got if p["ubatches"] < -(-p["tokens"] // p["ubatch"])]
+  return {"check": "the timer's ubatches cover the prompt", "ok": not off,
+          "why": "; ".join(off) if off else ", ".join(f"turn {p.get('i')}: {p['ubatches']} ubatches >= {-(-p['tokens'] // p['ubatch'])} = ceil({p['tokens']:,} / {p['ubatch']})" for p in got)}
 
 
 def _chain(j:int, parent:list[int | None]):

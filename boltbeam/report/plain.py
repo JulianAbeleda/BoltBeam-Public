@@ -408,7 +408,7 @@ def time_budget_decode_words(tb:dict[str, Any]) -> list[str]:
   p = lambda x: f"{round(x, 1) + 0.0:.1f}"  # noqa: E731
   c = dict(d.get("check") or {})
   if isinstance(c.get("drafts_expected"), list):  # a range: the drafted tokens, and the passes the engine may run uncounted
-    lo, hi = c["drafts_expected"]
+    lo, hi = (x if isinstance(x, int) else f"{x:.2f}" for x in c["drafts_expected"])  # a block head's: drafted / tokens a pass
     c["drafts_expected"] = f"{lo}" if lo == hi else wd["range"].format(lo=lo, hi=hi)
   if not d or d.get("refused"):
     return [wd["refused"].format(why=wd["why"].get(d.get("refused"), tb.get("refused") or "-"))] + \
@@ -433,6 +433,9 @@ def time_budget_decode_words(tb:dict[str, Any]) -> list[str]:
   if d["input_rows"]:
     out.append(wd["input_rows"].format(rows=", ".join(f"{wd['inputs'].get(n, n)} {v:,}" for n, v in d["input_rows"].items()),
                                        element=d.get("input_element_bytes")))
+  if bl := d.get("block"):
+    out.append(wd["block"].format(kind=bl["kind"], n=bl["tokens_a_pass"], drafted=c["drafted"], expected=f(bl["passes_expected"]), per_step=f(bl["passes_a_step"]),
+                                  tokens=f(bl["tokens_a_step"]), step=f(bl["step_ms"]), draft=f(bl["draft_ms_a_step"])))
   if d.get("draft_forwards_holding_more"):
     out.append(wd["held_more"].format(n=d["draft_forwards_holding_more"]))
   if b := d.get("bound"):

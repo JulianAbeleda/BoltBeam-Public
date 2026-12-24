@@ -20,11 +20,18 @@ def cmd_tune(args) -> int:
     if (most and not args.measured) or not (most or args.context is None or args.context.isdigit()):
       raise Refused(f"--context takes a token count, or max with --measured; got {args.context}")
     context = None if most or args.context is None else int(args.context)
-    res = tune.tune(args.model, args.engine, args.build, prompt=args.prompt, context=context, measure=args.measure,
-                    spend=args.measured, spend_max=most,
-                    knobs_only=args.knob, port=args.port, out=pathlib.Path(args.out).expanduser() if args.out else None,
-                    extra=args.flags.split() if args.flags else None, experts_in_ram=args.experts_in_ram,
-                    workload=args.workload, reply=reply, draft=args.draft, measured_free=measured_free(args.measured_free_mib), **kept, **({"time_budget": budget} if budget else {}))
+    from boltbeam.collectors import engine_builds
+    with engine_builds.for_command(args.engine, args.build):
+      res = tune.tune(args.model, args.engine, args.build, prompt=args.prompt, context=context, measure=args.measure,
+                      spend=args.measured, spend_max=most,
+                      knobs_only=args.knob, port=args.port, out=pathlib.Path(args.out).expanduser() if args.out else None,
+                      extra=args.flags.split() if args.flags else None, experts_in_ram=args.experts_in_ram,
+                      workload=args.workload, reply=reply, draft=args.draft, measured_free=measured_free(args.measured_free_mib), arms_base=args.arms_base,
+                      **kept, **({"time_budget": budget} if budget else {}))
+    if args.arms_base and not res.get("search"):
+      raise Refused("--arms-base: this build has no search axis (a knob row whose sweep is a session)")
+    if args.arms_out:  # the planned arms as a session-ab arms file (missing base, axes or timing figure: refused by name)
+      pathlib.Path(args.arms_out).expanduser().write_text(tune.arms_file(res.get("search")))
   except Refused as exc:
     print(f"tune: {exc}")
     return 2
@@ -58,8 +65,8 @@ def register(sub) -> None:
                      "offload), each with its source; facts only unless --measure")
   p.add_argument("model", help="the model as the engine reads it (a file, a split model's first file, or a folder)")
   p.add_argument("--engine", required=True, choices=tune.engines(), help="the engine whose knobs to set")
-  p.add_argument("--build", help="the engine build: its server binary or its python (default: found as "
-                 "doctor and screen find it)")
+  p.add_argument("--build", help="the engine build: its server binary or its python ("
+                 "default: the selected build, as the build line says (--build, the engine's variables, the current build, else PATH))")
   p.add_argument("--experts-in-ram", help="all, or the first N layers' experts kept in host RAM (default: the offload plan's)")
   p.add_argument("--prompt", type=int, default=tune.PROMPT, help="the prompt length the setup is stated and swept at")
   p.add_argument("--context", help=f"the context the setup must hold (default: the prompt plus {tune.REPLY_TOKENS} tokens for the reply); "
@@ -84,5 +91,7 @@ def register(sub) -> None:
   p.add_argument("--out", help="with --measure: the folder for logs and the record (default ~/.boltbeam/tune/<engine>-<time>)")
   p.add_argument("--draft", help="the multi-token prediction head file, for an engine that loads one beside the model (default: the one found beside it)")
   p.add_argument("--facts-root", action="append", default=[], help="a runs folder: the newest machine facts of this GPU there hold the measured draft count")
+  p.add_argument("--arms-base", help="FILE:NAME, a session-ab arms file's arm (the adopted one): the search axes' arms are it with one row moved")
+  p.add_argument("--arms-out", help="with --arms-base: write the base and the planned arms as a session-ab arms file (CPU only; session-ab times them)")
   p.add_argument("--json", action="store_true", help="the whole record as JSON")
   p.set_defaults(fn=cmd_tune)

@@ -5,6 +5,7 @@ import random
 import struct
 
 import pytest
+from tests import requires
 
 from boltbeam.collectors import gemv_reference
 
@@ -18,18 +19,8 @@ def _q6_k_block(rng:random.Random) -> bytes:
     + struct.pack("<e", rng.uniform(0.001, 0.05))
 
 
-BLOCK = {"Q4_K": _q4_k_block, "Q6_K": _q6_k_block}
-
-
-@pytest.mark.parametrize("quant", ["Q4_K", "Q6_K"])
-def test_cpu_reference_matches_the_numpy_oracle(quant):
-  np = pytest.importorskip("numpy")
-  from boltbeam.diagnostics import packed_quant_control as oracle
-  rng = random.Random(quant)
-  raw = b"".join(BLOCK[quant](rng) for _ in range(4))
-  ours = [v for b in range(4) for v in gemv_reference.DEQUANT[quant](raw[b * gemv_reference.BLOCK_BYTES[quant]:(b + 1) * gemv_reference.BLOCK_BYTES[quant]])]
-  theirs = {"Q4_K": oracle.dequant_q4_k, "Q6_K": oracle.dequant_q6_k}[quant](raw).reshape(-1)
-  assert np.allclose(np.array(ours, dtype=np.float32), theirs, rtol=1e-5, atol=1e-6)
+BLOCK = {"Q4_K": _q4_k_block, "Q6_K": _q6_k_block}  # realistic blocks (bounded scales), read by the timer's tests too
+# The reference's independent check is llama.cpp's gguf-py dequant at the pinned engine source (tests/test_formats.py).
 
 
 def test_check_rows_cover_the_first_and_last_row():
@@ -43,7 +34,9 @@ def test_q8_0_blocks_dequantize_as_d_times_q_and_the_layouts_agree_with_the_quan
   blk = struct.pack("<e", 0.5) + struct.pack("<32b", *range(-16, 16))  # block_q8_0: half d, 32 int8
   assert gemv_reference.dequant_q8_0_block(blk) == [0.5 * q for q in range(-16, 16)]
   assert gemv_reference.reference_row(blk * 4, "Q8_0", 1, 64, [1.0] * 64) == pytest.approx(2 * 0.5 * sum(range(-16, 16)))  # row 1: blocks 2 and 3
-  for quant in gemv_reference.DEQUANT:  # one source of block facts: data/quants.json; the reference's layouts repeat it and are pinned here
+  # NVFP4: a reference dequant but no quant capability row (that would give it int8 weight paths in the roofline: its prefill is W4A4 FP4)
+  assert {q for q in gemv_reference.DEQUANT if quant_capability(q) is None} == {"NVFP4"}
+  for quant in [q for q in gemv_reference.DEQUANT if quant_capability(q)]:  # one source of block facts: data/formats.json; the reference's layouts repeat it and are pinned here
     cap = quant_capability(quant)
     assert (cap.block_elems, cap.block_bytes, cap.ggml_type) == (gemv_reference.BLOCK_ELEMS[quant], gemv_reference.BLOCK_BYTES[quant], gemv_reference.GGML_TYPES[quant])
   # one ggml type table: the engine probes read the reference's

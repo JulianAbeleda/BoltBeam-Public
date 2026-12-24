@@ -57,18 +57,14 @@ def checkout_of(path:str) -> pathlib.Path | None:
 
 
 def tool(bench:str, name:str, env:dict | None = None) -> str:
-  """llama-quantize / llama-perplexity: beside the llama-bench, else in a build folder of its checkout."""
-  import shutil
+  """llama-quantize / llama-perplexity: $BOLTBEAM_LLAMA_QUANTIZE / _PERPLEXITY, else beside the given program, of the
+  same build. Never another build folder of its checkout or PATH (engine_builds: one build, never substituted)."""
   env = os.environ if env is None else env
   if env.get("BOLTBEAM_" + name.upper().replace("-", "_")):
     return env["BOLTBEAM_" + name.upper().replace("-", "_")]
-  co = checkout_of(bench)
-  for d in [pathlib.Path(bench).resolve().parent, *(sorted(co.glob("build*/bin")) if co else [])]:
-    if (d / name).is_file():
-      return str(d / name)
-  if shutil.which(name):
-    return shutil.which(name)
-  raise Refused(f"{name} was not found beside {bench} or in its checkout's build folders")
+  if (beside := pathlib.Path(bench).resolve().parent / name).is_file():
+    return str(beside)
+  raise Refused(f"{name} is not beside {bench}: that build has none, and another build's is never used")
 
 
 def build_id(bench:str) -> list:

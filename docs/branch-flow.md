@@ -27,6 +27,7 @@ The branch called `master` in older documentation is `main` in this checkout.
 3. Promote the qualified product subset to `main`. Keep tests and investigation
    apparatus on the outer branches. Review the actual staged diff before
    committing; do not merge the entire experimental tree inward.
+   Build and check main's tree first with `tools/main_filter.py run` (docs/release-runbook.md step 0).
 4. Push each completed stage and report its commit and branch. Unfinished work
    stays on `exp`; a failed gate is reported, not waived to complete promotion.
 

@@ -646,6 +646,9 @@ def for_setup(profile:dict[str, Any], provider:str, *, usable:float, kv_bytes:fl
                                  integrated_probe=hostmod._integrated_probe if probe else None)
     if (host_links.of(host) or {}).get("semantics") == "none":
       raise Refused(plain_words()["offload_page"]["shared_memory"])
+    if not device_bytes:  # usable is the card's total less the engine's reserve: a missed probe is no card of 0 bytes (-1.1 GB usable)
+      raise Refused("the GPU's total memory was not read (the GPU probe gave no device row with its memory: `boltbeam host` shows "
+                    "the probe, `nvidia-smi --query-gpu=memory.total` the figure), so the usable GPU memory is unknown")
     ram = ram_figure(host, host_tables)
     out = plan(sh, usable_vram=usable, kv_bytes=kv_bytes, vram_gbs=vram_gbs, host=host, ram=ram, engine=provider, context=context, fits=fits,
                routing=rp.find(profile.get("source"), engine=provider) if routing else None)

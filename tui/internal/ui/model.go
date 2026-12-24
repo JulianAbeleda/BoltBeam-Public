@@ -797,7 +797,7 @@ func (m *Model) countOldWork() {
 		return
 	}
 	for _, r := range m.f.Runs.Runs {
-		if !contains(m.session, r.ID) && !m.isSaved(r.ID) {
+		if !slices.Contains(m.session, r.ID) && !m.isSaved(r.ID) {
 			m.f.OldWork++
 		}
 	}

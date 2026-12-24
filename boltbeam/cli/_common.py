@@ -22,6 +22,30 @@ def _write(obj:dict, out:str | None) -> None:
     sys.stdout.write(text)
 
 
+def _report_output_args(p, report, markdown="optional markdown report path"):
+  p.add_argument("--out", default=None, help=f"write {report} JSON here instead of stdout")
+  p.add_argument("--markdown", default=None, help=markdown)
+
+
+def _write_report(args, report, markdown) -> int:
+  _write(report, args.out)
+  if args.markdown:
+    path = pathlib.Path(args.markdown)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(markdown(report))
+  return 0
+
+
+def _compare_report(args, name, compare, markdown, *, files=(), **options) -> int:
+  try:
+    baseline, candidate = _load_json(args.baseline), _load_json(args.candidate)
+    report = compare(baseline, candidate, context=args.context, **options,
+                     **{key: _load_json(path) if (path := getattr(args, key)) else None for key in files})
+  except (FileNotFoundError, KeyError, ValueError) as exc:
+    return _fail(f"{name}: {exc}")
+  return _write_report(args, report, markdown)
+
+
 def _profile(args, *, need_target:bool = True) -> tuple:
   """The model's profile and the named target; a command that reads the target refuses without one."""
   if need_target and not args.target:

@@ -25,9 +25,7 @@ func (c Client) SelfUpdate(skip string) (*SelfUpdate, error) {
 	if skip != "" {
 		args = append(args, "--skip", skip)
 	}
-	var u SelfUpdate
-	_, _, err := c.decode(&u, nil, "boltbeam.workflow.screen", args...)
-	return &u, err
+	return readValue[SelfUpdate](c, "boltbeam.workflow.screen", args...)
 }
 
 // SelfUpdateArgv runs the upgrade for this install, its output for a log: `boltbeam update --yes`.

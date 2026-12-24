@@ -228,6 +228,37 @@ def upper(value:float | None, u:float | None) -> float | None:
   return value * (1 + u) if value and u is not None else None
 
 
+def measured_roofline(name:str) -> dict:
+  """Measured ceilings and independent graph costs on precisely this chip. Never infer an instruction from storage."""
+  import copy
+  if name not in TARGETS: raise ValueError(f"unmeasured target {name}")
+  t=TARGETS[name]
+  facts=(t.capabilities or {}).get("fact_sources") or {}
+  def measurement(key):
+    src=facts.get(key) or {}
+    if src.get("kind")!="measurement" or not src.get("method") or not src.get("scope"):
+      raise ValueError(f"{name}: missing measurement source for {key}")
+    return copy.deepcopy(src)
+  def rate(key,value):
+    if type(value) not in (int,float) or not math.isfinite(value) or value<=0:
+      raise ValueError(f"{name}: invalid or missing measured {key}")
+    return value
+  src={k:measurement(k) for k in ("memory_bandwidth_gbs","l2_bandwidth_gbs","matrix_tflops","graph_dispatch_us")}
+  bw=rate("memory_bandwidth_gbs",src["memory_bandwidth_gbs"].get("value_gbs"))
+  if bw!=t.memory_bandwidth_gbs: raise ValueError(f"{name}: memory_bandwidth_gbs disagrees with source")
+  paths=src["matrix_tflops"].get("paths") or {}
+  if not t.matrix_tflops: raise ValueError(f"{name}: missing measured matrix_tflops")
+  for key,value in t.matrix_tflops.items():
+    row=paths.get(key) or {}
+    if not row.get("instruction") or rate(key,row.get("tops"))!=value:
+      raise ValueError(f"{name}: matrix_tflops.{key} instruction missing or rate disagrees with source")
+  d=src["graph_dispatch_us"]
+  return dict(bandwidth_gbs=bw,l2_gbs=rate("l2_bandwidth_gbs",src["l2_bandwidth_gbs"].get("value_gbs")),
+              matrix_tflops=dict(t.matrix_tflops),graph_dispatch_us=rate("graph_dispatch_us",d.get("value_us")),
+              pdl_dispatch_us=rate("pdl_dispatch_us",d.get("pdl_dispatch_us")),
+              independent_dispatch_us=rate("independent_dispatch_us",d.get("independent_dispatch_us")),sources=src)
+
+
 def target_backend_status(name:str) -> str:
   """Backend build status for a target id: complete / descriptor_only / unsupported (unknown -> unsupported)."""
   t = TARGETS.get(name)
@@ -342,3 +373,30 @@ def need_peak_gbs(peak_gbs:float | None, what:str) -> float:
     raise ValueError(f"{what} needs the target's peak bandwidth (peak_gbs): none was given, and no chip's figure "
                      "is assumed in its place")
   return float(peak_gbs)
+
+
+def _chip(target:str | None):
+  """The chip's registry row (any spelling of its id, or None), its compiler_arch, and this file's chip_cc row for that
+  arch's prefix (or None): what backend_of and chip_facts read."""
+  row = next((TARGETS[n] for n in sorted(target_aliases(target)) if n in TARGETS), None)
+  arch = compiler_arch(row.target_id if row else target) or ""
+  rules = json.loads(_DEFAULT_PATH.read_text())["chip_cc"]["rows"]
+  return row, arch, next((r for r in rules if arch.startswith(r["prefix"])), None)
+
+
+def backend_of(target:str | None) -> str | None:
+  """The chip's backend (its registry row, else its arch's chip_cc row): which engine_math row its kernels are checked by."""
+  row, _, rule = _chip(target)
+  return row.backend if row else rule and rule["backend"]
+
+
+def chip_facts(target:str | None) -> dict:
+  """What a dispatch row or a mod's default_run_where may read of a chip: sm_count, and cc, the engine's compute
+  capability, from its compiler_arch by its chip_cc row (sm_XY: XY0; gfxNNNN: the AMD offset plus NNNN in hex); None
+  where nothing says, so a clause needing it is unknown."""
+  row, arch, rule = _chip(target)
+  try:
+    cc = int(arch[len(rule["prefix"]):], rule["radix"]) * rule["scale"] + rule["base"] if rule else None
+  except ValueError:
+    cc = None
+  return {"sm_count": row.compute_units if row else None, "cc": cc}

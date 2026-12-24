@@ -312,8 +312,8 @@ ALTERNATIVE_NEEDS = {"cupti-hes": "cupti-hes needs g++, CUDA headers, and BOLTBE
 # window of turns is bracketed by `start` / `stop` (a report per window), and `export` writes the sqlite the session
 # map reads. Node tracing: llama.cpp's decode runs as CUDA graphs (see _nsys_argv).
 SESSION_WINDOWS = {"nsys": {
-  "launch": lambda tool, name: [tool, "launch", f"--session-new={name}", "--trace=cuda", "--cuda-graph-trace=node"],
-  "start": lambda tool, name, out: [tool, "start", f"--session={name}", "--sample=none", "--cpuctxsw=none", "-f", "true", "-o", str(out)],
+  "launch": lambda tool, name, option="--session-new": [tool, "launch", f"{option}={name}", "--trace=cuda", "--cuda-graph-trace=node"],
+  "start": lambda tool, name, out, option="--session": [tool, "start", f"{option}={name}", "--sample=none", "--cpuctxsw=none", "-f", "true", "-o", str(out)],
   "stop": lambda tool, name: [tool, "stop", f"--session={name}"],
   "export": lambda tool, out: [tool, "export", "--type", "sqlite", "--force-overwrite", "true", "-o", f"{out}.sqlite", f"{out}.nsys-rep"],
   "report": lambda out: f"{out}.nsys-rep", "exported": lambda out: f"{out}.sqlite"}}  # the file a window's capture leaves, and its export

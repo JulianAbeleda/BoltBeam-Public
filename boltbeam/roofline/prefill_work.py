@@ -66,7 +66,7 @@ def attention(profile:dict[str, Any], length:int, chunks:list[int] | None = None
   heads, dim = att.get("head_count"), att.get("head_dim")
   vdim = att.get("value_dim") or dim  # PV and the output at the V head's size (MLA: 128 beside a 192 K)
   attention_layers = attention_layer_count(profile)  # a hybrid model attends in some layers only
-  per_token = kv_bytes_per_token(profile, kv_format)
+  per_token = kv_bytes_per_token(profile, kv_format, slots=attention_layers)  # every attended layer reads its whole context: windows, loop visits and --swa-full are not in this estimate
   if not (attention_layers and heads and per_token):
     return None
   pairs = length * depth + length * (length + 1) / 2.0
@@ -229,11 +229,24 @@ def attention_layer_count(profile:dict[str, Any]) -> int | None:
   return ((profile.get("metadata") or {}).get("attention") or {}).get("layer_count") or profile.get("layer_count")
 
 
-def kv_bytes_per_token(profile:dict[str, Any], kv_format:str = "F16", element_bytes:float | None = None, v_format:str | None = None) -> float | None:
-  """The KV cache one token adds: K and V, kv heads x head dim, in the layers that attend, in the cache's format (or
-  at element_bytes, when the caller knows only the element's size). The one rule for KV bytes."""
+def kv_slot_count(profile:dict[str, Any]) -> int | None:
+  """The KV slots that grow with the context: the profile's kv_growing_slots (profile.gguf.kv_slots), else the attended layers."""
+  grow = ((profile.get("metadata") or {}).get("attention") or {}).get("kv_growing_slots")
+  return attention_layer_count(profile) if grow is None else grow
+
+
+def window_kv_bytes(profile:dict[str, Any], context:int, element_bytes:float, chunk:int = 0, slots:int = 1) -> float:
+  """The windowed KV slots' fixed bytes: window x server slots + a chunk cells each (llama.cpp's n_swa x n_seq + n_ubatch), at most the context. 0 with none."""
   att = (profile.get("metadata") or {}).get("attention") or {}
-  layers = attention_layer_count(profile)
+  if not all(att.get(k) for k in ("kv_window_slots", "sliding_window", "head_count_kv", "head_dim")): return 0.0
+  return float(att["kv_window_slots"] * min(context, int(att["sliding_window"]) * slots + chunk) * att["head_count_kv"] * (att["head_dim"] + (att.get("value_dim") or att["head_dim"])) * element_bytes)
+
+
+def kv_bytes_per_token(profile:dict[str, Any], kv_format:str = "F16", element_bytes:float | None = None, v_format:str | None = None, slots:int | None = None) -> float | None:
+  """The KV cache one token adds: K and V, kv heads x head dim, in the slots that grow with the context (kv_slot_count), in
+  the cache's format (or at element_bytes, when the caller knows only the element's size). The one rule for KV bytes; slots: a caller's own count (the prefill work's attended layers)."""
+  att = (profile.get("metadata") or {}).get("attention") or {}
+  layers = slots or kv_slot_count(profile)
   if not (layers and att.get("head_count_kv") and att.get("head_dim")):
     return None
   k, v = att["head_dim"], att.get("value_dim") or att["head_dim"]  # a latent attention's V head is narrower than its K
@@ -390,22 +403,25 @@ def experts_reached(w:int, n_expert:int, top_k:int, layers:int, routing:list[dic
   layer in roofline/moe's form ({"shape": [tokens, top_k], "expert_counts": {expert: count}}, q = count / tokens);
   None is uniform routing, q = top_k / n_expert, so n_expert x (1 - (1 - top_k / n_expert)^w): all experts for a large chunk.
   A None record is a layer not measured: uniform. Fewer records than layers that carry "layer" (a routing profile,
-  roofline/routing_profile) are placed by it, the rest uniform."""
+  roofline/routing_profile) are placed by it, the rest uniform. A looped layer (records with "visit", or role_routing's list) sums its visits."""
   uniform = n_expert * (1 - (1 - top_k / n_expert) ** w)
   if routing is None:
     return [uniform] * layers
   from boltbeam.roofline.moe import selected_experts
-  if len(routing) != layers and all(r and r.get("layer", -1) >= 0 for r in routing):
-    first = max(0, max(r["layer"] for r in routing) + 1 - layers)  # dense layers before the experts' (ids are the model's)
-    at = {r["layer"] - first: r for r in routing}
+  if any(isinstance(r, dict) and "visit" in r for r in routing):  # a profile's records: one entry a layer, its visits together
+    routing = [[r for r in routing if r and r["layer"] == x] for x in dict.fromkeys(r["layer"] for r in routing if r)]
+  groups = [r if isinstance(r, list) else [r] if r else None for r in routing]
+  if len(groups) != layers and all(g and g[0].get("layer", -1) >= 0 for g in groups):
+    first = max(0, max(g[0]["layer"] for g in groups) + 1 - layers)  # dense layers before the experts' (ids are the model's)
+    at = {g[0]["layer"] - first: g for g in groups}
     if min(at) < 0:
       raise ValueError(f"routing profile spans more layers than the role's {layers}")
-    routing = [at.get(i) for i in range(layers)]
-  elif len(routing) != layers:
-    raise ValueError(f"routing profile has {len(routing)} layers, the role has {layers}")
-  for route in filter(None, routing):
+    groups = [at.get(i) for i in range(layers)]
+  elif len(groups) != layers:
+    raise ValueError(f"routing profile has {len(groups)} layers, the role has {layers}")
+  for route in (r for g in filter(None, groups) for r in g):
     selected_experts(route, tokens=route["shape"][0], top_k=top_k, experts=n_expert)
-  return [sum(1 - (1 - c / route["shape"][0]) ** w for c in route["expert_counts"].values()) if route else uniform for route in routing]
+  return [sum(sum(1 - (1 - c / r["shape"][0]) ** w for c in r["expert_counts"].values()) for r in g) if g else uniform for g in groups]
 
 
 def role_routing(role:dict[str, Any], routing:list[dict[str, Any]] | None) -> list[dict[str, Any] | None] | None:
@@ -413,7 +429,7 @@ def role_routing(role:dict[str, Any], routing:list[dict[str, Any]] | None) -> li
   and its tensors of the role, e.g. gate and up), so each tensor reads its layer's record (None: not measured)."""
   if routing is None or not role.get("per_layer") or not all("layer" in r for r in routing):
     return routing
-  at = {r["layer"]: r for r in routing}
+  at = {x: g if len(g := [r for r in routing if r["layer"] == x]) > 1 else g[0] for x in {r["layer"] for r in routing}}  # a looped layer: its visits
   return [at.get(int(il)) for il, kinds in sorted(role["per_layer"].items(), key=lambda kv: int(kv[0])) for _ in range(sum(kinds.values()))]
 
 

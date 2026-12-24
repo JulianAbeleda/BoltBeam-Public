@@ -1,0 +1,1420 @@
+{
+ "schema": "boltbeam.kernel_registry.v1",
+ "note": "Which family a captured kernel's time goes to in a time budget (collectors/time_budget.py), by a regular expression on the name the capture tool reports (nsys shortName). Read only through collectors/time_budget.families_for. A trace is read with one engine's rows, then the rows of the engines that engine lists in `also` (in order), then the rows of the GPU vendor (libraries every engine on that vendor links: cuBLAS, CUTLASS, nvjet), then `any` rows; within a set the first matching row wins; a row with `after` matches a launch only when a kernel matching `after` ran on the same stream since that row last matched there (the launch's role is told by the call that prepared it, when its name and template are the same in both roles); no match is `other`. A name the rows do not know is never guessed: it is `other`, and the budget lists the largest `other` kernels so a missing row is visible. Families are for the budget's split of kernel time only; the role attribution (collectors/kernel_kind.py, pairing) does not read this table.",
+ "owner_rows": {"file": "kernel_registry_owner.json", "why": "generator-template types and launch rules, and engine rows of owner-only engines: owner tooling", "keys": [["hand_kernel_types"], ["recipe_abi"], ["launch_rules"], ["engines", "sha256:8bb8b70b52b86e7baa64d76db46e8ff639b50439bc3733eed2a1c83f7e2017d9"], ["engines", "sha256:6d80edf1fab442ade8e880c8f551d3dd55b0973e8618018a90b54c7eeb910fa6"], ["engines", "sha256:8369762ae90ec0b2252931df46d51aa11a4c0727669c41c7157e6da8a88430f3"], ["engines", "sha256:784965331509ede422f4228e5622648501f43855c94114c68e046af9664a1f2f"], ["engines", "sha256:172e5d2645ff285553c2151ebd27a0280cdb96d2de18ca15e72b9b2347f0ce1c"], ["engines", "sha256:82ba7e1f6f4171d3648bb4f785ca31992efe32df6e024acb5bccd297feb2f263"], ["engines", "llama.cpp", "type_rows_why"], ["engines", "llama.cpp", "type_rows"]]},
+ "families": {
+  "expert_mmq": "expert_matmul",
+  "expert_routing": "expert_routing",
+  "dense_gemm": "matmul_unjoined",
+  "output_layer": "output_head",
+  "attention": "attention",
+  "recurrent": "recurrent",
+  "elementwise": "small",
+  "row_gather": "small",
+  "copy_gather": "small",
+  "sampling": "sampling",
+  "draft_head": "output_head",
+  "other": "other"
+ },
+ "compute": {
+  "why": "The compute families of the ingest design (a family belongs to the op, not the kernel): what a launch computes, for the session map's per-kernel rows (workflow/kernel_keys.families_of). A kernel the loaded kernel list launches takes the families of its entry's ops (`ops`, the ggml op names without GGML_OP_; a fused kernel carries several); any other kernel the families of the first `compute_rows` row (the engine's, then the vendor's) its name matches. A view op computes nothing (an empty list). No row is no family: shown as U, never guessed.",
+  "families": {
+   "F1": "weight matvec / matmul",
+   "F2": "elementwise / map",
+   "F3": "row reduce / norm",
+   "F4": "gather / scatter / copy",
+   "F5": "select / sort",
+   "F6": "attention",
+   "F7": "recurrent / scan",
+   "F8": "host / copies (no kernel)"
+  },
+  "ops": {
+   "MUL_MAT": [
+    "F1"
+   ],
+   "MUL_MAT_ID": [
+    "F1"
+   ],
+   "OUT_PROD": [
+    "F1"
+   ],
+   "ADD": [
+    "F2"
+   ],
+   "SUB": [
+    "F2"
+   ],
+   "MUL": [
+    "F2"
+   ],
+   "DIV": [
+    "F2"
+   ],
+   "SCALE": [
+    "F2"
+   ],
+   "UNARY": [
+    "F2"
+   ],
+   "GLU": [
+    "F2"
+   ],
+   "CLAMP": [
+    "F2"
+   ],
+   "ROPE": [
+    "F2"
+   ],
+   "ARANGE": [
+    "F2"
+   ],
+   "FILL": [
+    "F2"
+   ],
+   "PAD": [
+    "F2"
+   ],
+   "RMS_NORM": [
+    "F3"
+   ],
+   "NORM": [
+    "F3"
+   ],
+   "L2_NORM": [
+    "F3"
+   ],
+   "SUM_ROWS": [
+    "F3"
+   ],
+   "SOFT_MAX": [
+    "F3"
+   ],
+   "CUMSUM": [
+    "F3"
+   ],
+   "DSV4_HC_PRE": [
+    "F3"
+   ],
+   "DSV4_HC_POST": [
+    "F3"
+   ],
+   "GET_ROWS": [
+    "F4"
+   ],
+   "SET_ROWS": [
+    "F4"
+   ],
+   "CPY": [
+    "F4"
+   ],
+   "DUP": [
+    "F4"
+   ],
+   "CONCAT": [
+    "F4"
+   ],
+   "REPEAT": [
+    "F4"
+   ],
+   "ARGSORT": [
+    "F5"
+   ],
+   "TOP_K": [
+    "F5"
+   ],
+   "ARGMAX": [
+    "F5"
+   ],
+   "FLASH_ATTN_EXT": [
+    "F6"
+   ],
+   "GATED_DELTA_NET": [
+    "F7"
+   ],
+   "SSM_CONV": [
+    "F7"
+   ],
+   "SSM_SCAN": [
+    "F7"
+   ],
+   "VIEW": [],
+   "RESHAPE": [],
+   "PERMUTE": [],
+   "TRANSPOSE": [],
+   "CONT": [
+    "F4"
+   ]
+  }
+ },
+ "origin_kinds": {
+  "stock": "the engine's own kernel at its base (a mod that edits a stock kernel's body leaves it stock: its identity is the build's code, not a name)",
+  "generated": "an entry of the loaded kernel list (rule 0: the manifest names the symbol); its identity is the entry id and the cubin's sha256",
+  "mods": "a kernel a mods module adds to the engine (arkey_ie_mods), by an engine origins row",
+  "vendor": "a vendor library's kernel (cuBLAS, CUTLASS, CUB), by a vendor origins row"
+ },
+ "not_matmul_roles": {
+  "roles": [
+   "embedding",
+   "ssm_conv",
+   "norm",
+   "ssm_state"
+  ],
+  "conv_taps": {
+   "meta": "shortconv.l_cache",
+   "suffix": "_conv",
+   "why": "a short convolution's taps outside an ssm block: a 2-D tensor whose name component ends _conv and whose K is the header's conv length (<arch>.shortconv.l_cache; Inkling 2's attn_k_conv, ffn_post_conv: 4 x N, read by short_conv_f32, llama.cpp master 8e23278c7 inkling2.cu:59), never a matmul's weight: kept as `taps` cells that only a reads_taps shapes row joins, and left out of the never-joined check. A header with no conv length keeps every such tensor (Flash-Next's ple_norm_conv, a scale its MUL reads, has none)"
+  },
+  "why": "tensor roles (profile/roles.py) no matmul launch reads, so the kernel ledger never ties a matmul group to them: an embedding table is a row gather, a convolution kernel and the recurrent state terms are the recurrent block's own kernels, a norm weight is read by the norm kernel"
+ },
+ "forward": {
+  "why": "How a decode trace is cut into forwards (collectors/time_budget.forwards): the host reads each forward's result back (the logits or the picked tokens) before it can choose what runs next, so a copy of kind result_read ends a forward; no other copy cuts one; a run of kernels with no per-layer launch (a sampler) joins the forward before it. The families in layer_families run once per layer: which forwards are the model's and which a draft head's comes from the engine's own counts (its decode row and the request's spec-decode counters) split at a per-layer launch count, never from a layer count written here, and a cut that does not give those counts is refused. A main forward's last launch of a tail row's family becomes that row's family: the output layer is the last matmul before the result is read. A draft forward's kernels all go to the draft family. input_copy: the copy kind a step's input arrives by (a per-layer embedding row sent from host memory), its bytes per step.",
+  "result_read": "DtoH",
+  "input_copy": "HtoD",
+  "layer_families": [
+   "attention",
+   "recurrent"
+  ],
+  "tail": [
+   {
+    "family": "dense_gemm",
+    "becomes": "output_layer"
+   }
+  ],
+  "draft": "draft_head"
+ },
+ "engines": {
+  "llama.cpp": {
+   "also": [],
+   "rows": [
+    {
+     "pattern": "^mul_mat_q$|^mul_mat_q_stream_k_fixup$",
+     "after": "^mm_ids_helper",
+     "expert_tiles": {
+      "target": "nvidia_sm120", "symbol": "mul_mat_q", "format": "Q8_0", "block": [32,8,1],
+      "template": "(ggml_type)8,(int)8,(bool)0,(ggml_prec)30,(bool)0,(bool)0",
+      "rows": 128, "columns": 8, "min_efficiency": 90,
+      "source": "7433bff50 ggml/src/ggml-cuda/mmq-config-blackwell.cuh delegates Q8_0 to mmq-config-ampere.cuh:109; mmq.cu:317-325 routed ntj; mmq.cuh:1498-1500,1536-1538,1567-1572 complete Stream-K grid only, no fusion"
+     },
+     "family": "expert_mmq",
+     "why": "the routed-expert matmuls: llama.cpp's MUL_MAT_ID path (ggml-cuda/mmq.cu ggml_cuda_mul_mat_q with ids) launches its ids helper (mm_ids_helper) on the stream before each expert mul_mat_q. The kernel's name and template (type, tile, fallback, precision, fusion) are the same for a dense weight, so the helper before it is what tells the two apart"
+    },
+    {
+     "pattern": "^mul_mat_vec_q_moe|^mul_mat_vec_f_moe",
+     "family": "expert_mmq",
+     "why": "the expert GEMV for a few tokens"
+    },
+    {
+     "pattern": "^quantize_mmq|^quantize_scatter",
+     "after": "^mm_ids_helper",
+     "family": "expert_routing",
+     "why": "the activation quantize of the MUL_MAT_ID path, which gathers each token's row into expert order (after the ids helper)"
+    },
+    {
+     "pattern": "^mm_ids_helper|^moe_|^topk_moe|^argsort",
+     "family": "expert_routing",
+     "why": "the routing: top-k selection, the expert sort (mm_ids_helper) and the weighted combine of the experts' outputs"
+    },
+    {
+     "pattern": "^loop_ctrl_down_f32$|^loop_ctrl_up_f32$",
+     "family": "dense_gemm",
+     "why": "weight matvecs with their norms and gates fused (llama.cpp master 8e23278c7 ggml-cuda/inkling2.cu:297 loop_ctrl_down_f32, :333 loop_ctrl_up_f32; launched by ggml_cuda_op_loop_ctrl :367, the fusion of CONCAT RMS_NORM RESHAPE MUL_MAT MUL_MAT UNARY MUL SUB MUL_MAT UNARY MUL ADD, fusion.cu:1575): down reads one row of a 2n x rank F32 matrix a block (the dot of both normed halves), up reads two rank x n F32 matrices (gain and forget), 8 rows a block. A matmul by what it reads, so tied to no tensor it is a matmul tied to none, never small"
+    },
+    {
+     "pattern": "^mul_mat_q|^mul_mat_vec|^mul_mat_f",
+     "family": "dense_gemm",
+     "why": "the dense matmuls: mul_mat_q with no ids helper before it (a quantized dense weight, shared experts included), the GEMV and float matmul paths"
+    },
+    {
+     "pattern": "flash_attn|^lightning_indexer|^top_k_|^rope|^k_set_rows|soft_max",
+     "family": "attention",
+     "why": "flash attention, the sparse-attention indexer and its top-k block select, rope, the KV write"
+    },
+    {
+     "pattern": "^gdn_|gated_delta_net|^ssm_|delta_net",
+     "family": "recurrent",
+     "why": "the gated delta net and its short convolution"
+    },
+    {
+     "pattern": "^convert_|^quantize_|^rms_norm|^norm_f32|^group_norm|^l2_norm|^unary|^k_bin_bcast|^scale_f32|^clamp_f32|^softplus|^sum_rows|^cumsum|^fill_|^k_repeat",
+     "family": "elementwise",
+     "why": "elementwise work, norms and type conversion: the F32->BF16 convert that feeds cuBLAS, the activation quantize of a dense matmul, rms norm, the unary and binary ops"
+    },
+    {
+     "pattern": "^dsv4_hc_|^fwht_|^pad_f32|^arange_|^k_argsort|^op_clamp|^reduce_rows|^dequantize_block_q8_0_f16$",
+     "family": "elementwise",
+     "why": "small per-token kernels with no weight, and type conversion: the q8_0 KV cells converted to f16 before a dense flash attention (dequantize_block_q8_0_f16; a q8_0 weight converted before cuBLAS has the same name and lands here too), the hyper-connection pre and post mixes (dsv4_hc_pre/post), the sparse indexer's Hadamard transform (fwht), pad, arange, argsort, clamp and row reductions (the 2026-11-18 Flash-Next decode traces: they were other)"
+    },
+    {
+     "pattern": "^cpy_|^concat|^k_get_rows|^dup",
+     "family": "copy_gather",
+     "why": "copies, concatenation and row gathers"
+    },
+    {
+     "pattern": "^short_conv_f32$",
+     "family": "recurrent",
+     "why": "a causal short convolution over the tokens, one thread a channel, that stores the last K - 1 columns as the layer's conv state (llama.cpp master 8e23278c7 ggml-cuda/inkling2.cu:59 short_conv_f32<has_dyn, has_res>; fused from the CONCAT of the past state and the new tokens, the per-tap MUL and ADD and the state store, fusion.cu:1650): the work of SSM_CONV, so the recurrent family as ssm_conv is"
+    },
+    {
+     "pattern": "^depth_mix_f32$",
+     "family": "elementwise",
+     "why": "attention over depth, one block a (query, token): the dots of the B stacked block outputs and the (optionally rms-normed) current row with a learned query vector, a softmax over the B + 1 and their weighted sum (llama.cpp master 8e23278c7 ggml-cuda/inkling2.cu:167; fused from RMS_NORM CONCAT [REPEAT] MUL_MAT SOFT_MAX TRANSPOSE CONT MUL_MAT, fusion.cu:1489). It reads activations (the stack) and an n x Q F32 query weight (attn_res_query, ffn_res_query, output_res_query, loop_msg_query), not a KV cache, so not the attention family; no byte rule reads its stack or ties its query (the never-joined check lists the queries), so its floor is the launch count only and its bytes U"
+    },
+    {
+     "pattern": "^l2_clip_f32$|^situ_f32$|^softcap_f32$",
+     "family": "elementwise",
+     "why": "fused per-row maps and norms (llama.cpp master 8e23278c7): l2_clip_f32, an optional MUL by a per-column weight, L2_NORM, SCALE and an optional MUL by a per-channel factor (ggml-cuda/norm.cu:405, fusion.cu:1361; Inkling 2's clip weights attn_q_clip and attn_rel_clip are those small F32 tensors, read here, not by a matmul, so no join ties them and the map's never-joined check lists them); situ_f32, the gated activation SCALE TANH SCALE, SIGMOID, MUL on the halves of a merged gate_up (inkling2.cu:6, fusion.cu:1426); softcap_f32, SCALE TANH SCALE (softcap.cu:3, fusion.cu:2467)"
+    },
+    {
+     "pattern": "^k_compute_batched_ptrs$",
+     "family": "copy_gather",
+     "why": "the pointer arrays a batched cuBLAS GEMM reads, written on the GPU before it (llama.cpp master 8e23278c7 ggml-cuda/ggml-cuda.cu:1839, ggml_cuda_mul_mat_batched_cublas)"
+    }
+   ],
+   "manifest_op_prefix": "GGML_OP_",
+   "applications": {
+    "meta": {
+     "start": "loop.start",
+     "end": "loop.end",
+     "count": "loop.count"
+    },
+    "block": "^blk\\.(\\d+)\\.",
+    "later_passes": "^blk\\.\\d+\\.loop_",
+    "why": "How many times a forward applies a tensor, from the header (under general.architecture's prefix): a header that states a loop (loop.start, loop.end, loop.count) runs blocks [start, end) count times a forward, each pass from the prelude's output; a loop_* tensor of those blocks (the loop controllers and message queries) runs only in the passes after the first (llama.cpp b12681 src/models/inkling2-loop.cpp: graph() runs passes 0..n_passes, mix() and loop_layers only for pass > 0; keys LLM_KV_LOOP_START / END / COUNT, llama-arch.cpp:290-292). A header with none of these keys applies each tensor once. Read by workflow/kernel_ledger.applications; a launch count is compared against the header's tensor count x applications."
+   },
+   "origins": [
+    {
+     "pattern": "^top_k_radix_fused$",
+     "origin": "mods",
+     "module": "indexer/topk-fused",
+     "why": "the fused radix top-k (arkey_ie_mods engines/llama.cpp/b12521/patches/indexer.patch, __global__ top_k_radix_fused; 1.0.0 patch topk-fused)"
+    },
+    {
+     "pattern": "^lightning_indexer_kernel_keys$",
+     "origin": "mods",
+     "module": "indexer/idx-keys",
+     "why": "the indexer's keys kernel (indexer.patch, __global__ lightning_indexer_kernel_keys; stock llama.cpp 7592b61d3 lightning-indexer.cu has _mma, _vec, _tile only)"
+    },
+    {
+     "pattern": "^kvs_",
+     "origin": "mods",
+     "module": "kv/kv-stream",
+     "why": "the KV stream's paging kernels (kv.patch, __global__ kvs_*)"
+    },
+    {
+     "pattern": "^flash_attn_mask_split_(count|write)$",
+     "origin": "mods",
+     "module": "kv/sparse-split",
+     "why": "the sparse mask's split count and write (kv.patch, __global__ flash_attn_mask_split_count, _write)"
+    },
+    {
+     "pattern": "^k_pack_scatter$",
+     "origin": "mods",
+     "module": "host/pack-scatter",
+     "why": "the packed input upload's scatter (arkey_ie_mods e4b8875 host.patch, pack-scatter; not in the b12521 series at 617b227, so a build that launches it ran an older series)"
+    }
+   ],
+   "compute_rows": [
+    {
+     "pattern": "^mul_mat_q|^mul_mat_vec|^mul_mat_f",
+     "compute": [
+      "F1"
+     ],
+     "why": "ggml's matmuls: MMQ, MMVQ (the _moe expert GEMV too), MMF, MMVF and the stream-K fixup of MMQ"
+    },
+    {
+     "pattern": "^k_set_rows_quant",
+     "compute": [
+      "F4",
+      "F3"
+     ],
+     "why": "SET_ROWS into a quantized KV cache: a scatter whose write is a per-block amax and round (review finding 8)"
+    },
+    {
+     "pattern": "^k_get_rows|^k_set_rows|^cpy_|^concat|^dup|^k_repeat|^kvs_|^k_pack_scatter|^mm_ids_helper",
+     "compute": [
+      "F4"
+     ],
+     "why": "moves: row gathers and scatters, copies, concatenation, the KV stream's paging, the expert row lists (mm_ids_helper: each expert's token rows, a compaction by id)"
+    },
+    {
+     "pattern": "^topk_moe|^argsort|^k_argsort|^top_k_|^argmax|mask_to_sparse|^flash_attn_mask_split",
+     "compute": [
+      "F5"
+     ],
+     "why": "selection: the router's top-k, argsort, the sparse attention's top-k block select and its mask to indices, argmax"
+    },
+    {
+     "pattern": "flash_attn|^lightning_indexer",
+     "compute": [
+      "F6"
+     ],
+     "why": "flash attention with its combine and stream-K fixups, the sparse-attention indexer"
+    },
+    {
+     "pattern": "^gated_delta_net|^gdn_|^ssm_|delta_net",
+     "compute": [
+      "F7"
+     ],
+     "why": "the gated delta net (its mma path, gdn_single, too: review finding 8) and the short convolution"
+    },
+    {
+     "pattern": "^rms_norm|^norm_f32|^group_norm|^l2_norm|^sum_rows|^reduce_rows|soft_max|^quantize_|^dsv4_hc_|^cumsum|^moe_weighted_reduction",
+     "compute": [
+      "F3"
+     ],
+     "why": "row reductions: norms, sums, softmax, the activation quantize (an amax a block, then a round), the hyper-connection mixes (a weighted sum over streams), the experts' weighted sum"
+    },
+    {
+     "pattern": "^k_bin_bcast|^unary|^scale_f32|^clamp_f32|^op_clamp|^softplus|^convert_|^rope|^arange|^fill_|^pad_f32|^dequantize_block",
+     "compute": [
+      "F2"
+     ],
+     "why": "elementwise maps: binary and unary ops, scale, clamp, type conversion, rope, arange, fill, pad"
+    },
+    {
+     "pattern": "^loop_ctrl_down_f32$",
+     "compute": [
+      "F1",
+      "F3"
+     ],
+     "why": "fused MUL_MAT and RMS_NORM (inkling2.cu:297, fusion.cu:1575): a weight matvec of the normed rows"
+    },
+    {
+     "pattern": "^loop_ctrl_up_f32$",
+     "compute": [
+      "F1",
+      "F2"
+     ],
+     "why": "fused MUL_MAT, UNARY, MUL, SUB, ADD (inkling2.cu:333, fusion.cu:1575): two weight matvecs and the gated combine"
+    },
+    {
+     "pattern": "^depth_mix_f32$",
+     "compute": [
+      "F1",
+      "F3",
+      "F4"
+     ],
+     "why": "fused RMS_NORM, CONCAT, MUL_MAT, SOFT_MAX, CONT, MUL_MAT (inkling2.cu:167, fusion.cu:1489): the ops' families"
+    },
+    {
+     "pattern": "^short_conv_f32$",
+     "compute": [
+      "F7"
+     ],
+     "why": "a short convolution with its state (inkling2.cu:59), as SSM_CONV"
+    },
+    {
+     "pattern": "^l2_clip_f32$",
+     "compute": [
+      "F3",
+      "F2"
+     ],
+     "why": "fused MUL, L2_NORM, SCALE, MUL (norm.cu:405, fusion.cu:1361)"
+    },
+    {
+     "pattern": "^situ_f32$|^softcap_f32$",
+     "compute": [
+      "F2"
+     ],
+     "why": "fused SCALE, UNARY, MUL chains (inkling2.cu:6, softcap.cu:3)"
+    },
+    {
+     "pattern": "^k_compute_batched_ptrs$",
+     "compute": [
+      "F4"
+     ],
+     "why": "writes a batched GEMM's pointer arrays (ggml-cuda.cu:1839)"
+    }
+   ],
+   "decode_rows": [
+    {
+     "pattern": "^k_get_rows",
+     "family": "row_gather",
+     "why": "a decode's GET_ROWS (ggml-cuda/getrows.cu k_get_rows*): the token embedding row, a per-layer embedding row, the router's picked weights; the name does not say which. Read before `rows` in a decode only: the prefill record keeps copy_gather, as it was made (changing it is its own decision)"
+    },
+    {
+     "pattern": "^argmax",
+     "family": "sampling",
+     "why": "ggml's ARGMAX (ggml-cuda/argmax.cu argmax_f32): a greedy pick on the GPU (a decode only, as above)"
+    }
+   ],
+   "shapes_why": "Launch geometry to tensors, for the kernel ledger (workflow/kernel_ledger.py), facts of the engine's kernels, never of a model. op matmul / expert_matmul: a launch computes gridX x rows_per_block output rows (one value of the list; keyed \"1\" and \"more\" when it depends on the columns) of a matrix whose format family is in format_families, K >= min_k, and, where min_cols names formats, at least that many columns; tensors_per_launch: how many same-shape tensors one launch may read (the expert gate and up fused into one launch); act: the activations' format, read (K x columns) and written (N x columns). op attention: a launch reads one layer's KV cells. op tensor_read: a non-matmul kernel that reads one header tensor a launch, joined as a matmul is (formats: only those; k_fact: K is that header fact; k_from_grid / rows_from_grid: K, N off a grid axis), its bytes the tensor + its `bytes` rule (elements per column and per launch in K, N, K x N). by_target: the facts that hold on one chip only (data/targets.json ids); a row whose join needs a chip fact the chip lacks joins nothing there.",
+   "shapes": [
+    {"pattern": "^head_topk_final$", "op": "output_terminal", "why": "ggml/src/ggml-cuda/qwen4-xl/dhead_topk.cuh:360,430 emits the final top k per column after the reduction tree. Only this launch ends the fused vocabulary projection."},
+    {
+     "pattern": "^mul_mat_vec_f$",
+     "op": "matmul",
+     "act": "F32",
+     "rows_per_block": [
+      1
+     ],
+     "format_families": [
+      "float"
+     ],
+     "template": {
+      "format": {
+       "arg": 0,
+       "as": "c_type"
+      },
+      "columns": {
+       "arg": 2
+      },
+      "why": "mmvf.cu:16 template <typename T, typename type_acc, int ncols_dst, int block_size, ...> mul_mat_vec_f (b12521 and b12681): T is the weight's type, ncols_dst the columns"
+     },
+     "why": "ggml-cuda/mmvf.cu: one output row per block on gridX (the 2026-11-14 X16 trace: gridX 320 = hc_*_down's 320 rows, 4 = hc_*_inject's)"
+    },
+    {
+     "pattern": "^mul_mat_f$",
+     "op": "matmul",
+     "act": "F32",
+     "rows_per_block": [
+      32
+     ],
+     "format_families": [
+      "float"
+     ],
+     "template": {
+      "format": {
+       "arg": 0,
+       "as": "c_type"
+      },
+      "columns": {
+       "arg": 2
+      },
+      "why": "mmf.cuh:50 template <typename T, int rows_per_block, int cols_per_block, int nwarps> mul_mat_f (llama.cpp master 8e23278c7): T is the weight's type (its 2-wide vector, __nv_bfloat162), and a dense launch's cols_per_block is its columns (mul_mat_f_switch_cols_per_block, :654-660: ncols_case = ncols_dst without ids, at most 16)"
+     },
+     "why": "ggml-cuda/mmf.cuh: 32 output rows per block (gridX 320 = 10240 rows of hc_*_up, 16 = indexer.q_proj's 512)"
+    },
+    {
+     "pattern": "^mul_mat_f_ids$",
+     "op": "expert_matmul",
+     "act": "F32",
+     "format_families": [
+      "float"
+     ],
+     "template": {
+      "format": {
+       "arg": 0,
+       "as": "c_type"
+      },
+      "rows_per_block": {
+       "arg": 1
+      }
+     },
+     "why": "mmf.cuh:226 template <typename T, int rows_per_block, int cols_per_block, int nwarps> mul_mat_f_ids (b12681): the float MUL_MAT_ID path; grid x = output rows / rows_per_block, grid y = the id tiles (block_nums_ids(block_nums.x, max_tiles, 1), :521), so only gridX x rows_per_block says the rows"
+    },
+    {
+     "pattern": "^loop_ctrl_down_f32$",
+     "op": "matmul",
+     "act": "F32",
+     "rows_per_block": [
+      1
+     ],
+     "format_families": [
+      "float"
+     ],
+     "why": "llama.cpp master 8e23278c7 ggml-cuda/inkling2.cu:297-330, launched at :379-386: one block a row of w_down (2n x rank, read as const float *) and a token (grid rank x T), so gridX is the matrix's N; it reads cur and msg (2n, the K) a token"
+    },
+    {
+     "pattern": "^loop_ctrl_up_f32$",
+     "op": "matmul",
+     "act": "F32",
+     "rows_per_block": [
+      8
+     ],
+     "tensors_per_launch": [
+      2
+     ],
+     "format_families": [
+      "float"
+     ],
+     "why": "inkling2.cu:333-365, launched at :387-395: 8 output rows a block (rows_per_block, a warp each; grid ceil(n / 8) x T), each row dotting the rank-long gate with one row of w_gain and of w_forget (rank x n each, const float *): two same-shape matrices a launch"
+    },
+    {
+     "pattern": "^depth_mix_f32$",
+     "op": "tensor_read",
+     "rows_per_block": [
+      1
+     ],
+     "format_families": [
+      "float"
+     ],
+     "formats": [
+      "F32"
+     ],
+     "k_fact": "n_embd",
+     "bytes": {
+      "elem": "F32",
+      "per_column": {
+       "k": 2,
+       "kn": 1
+      },
+      "bound": "a lower bound, one stack row a column (the B rows are the graph's, not the trace's; B >= 1, inkling2.cu:278)",
+      "why": "inkling2.cu:167-269: block (q, t) reads query row q (n floats), the B stack rows and cur of token t, and writes the n outputs of (t, q): per column cur and at least one stack row (2 K) and the K x N outputs"
+     },
+     "why": "llama.cpp master 8e23278c7 ggml-cuda/inkling2.cu:167-269, launched at :271-292 with grid (Q, T): a block a row of the query (n x Q, F32, contiguous, query->ne[0] == cur->ne[0], fusion.cu:1556-1559) and a token, so gridX is the query's N and its K the residual width cur->ne[0] (inkling2.cpp:191-206 mix(): cur is n_embd wide). Fused by fusion.cu:1488-1570 from [RMS_NORM] CONCAT [REPEAT] MUL_MAT SOFT_MAX TRANSPOSE CONT MUL_MAT"
+    },
+    {
+     "pattern": "^l2_clip_f32$",
+     "op": "tensor_read",
+     "rows_per_block": [
+      1
+     ],
+     "format_families": [
+      "float"
+     ],
+     "formats": [
+      "F32"
+     ],
+     "template": {
+      "reads_if": {
+       "arg": 1,
+       "equals": "(bool)1",
+       "why": "norm.cu:404-405 template <int block_size, bool has_w, bool has_f> l2_clip_f32: has_w false reads no weight (w_d nullptr without w, :714; the template picked by w, :728-736)"
+      }
+     },
+     "bytes": {
+      "elem": "F32",
+      "per_column": {
+       "kn": 2
+      },
+      "why": "norm.cu:405-446: block (row, channel) reads its row of x (K floats) and of w and writes dst's row: per column (token) x's K x N read and dst's written; w (K x N) once, its channel stride 0 (norm.cu:703-711)"
+     },
+     "why": "norm.cu:405-446, launched by l2_clip_f32_cuda :675-692 with grid (rows, channels, samples): fused by fusion.cu:1363-1420 from [MUL by a per-column weight] L2_NORM SCALE [MUL]; the weight (F32, w->ne[0] == x->ne[0], broadcast over channels, :1374-1376) is K x rows, so gridX is its N (inkling2.cpp:165-172 clip(), :359 and :362). The template's has_w gates the join (reads_if): a launch without it (K's clip, :360) reads no tensor and joins none, and a trace with no demangled names joins none"
+    },
+    {
+     "pattern": "^short_conv_f32$",
+     "op": "tensor_read",
+     "reads_taps": true,
+     "rows_per_block": [
+      128
+     ],
+     "format_families": [
+      "float"
+     ],
+     "formats": [
+      "F32"
+     ],
+     "bytes": {
+      "elem": "F32",
+      "per_column": {
+       "n": 2
+      },
+      "per_launch": {
+       "kn": 1,
+       "n": -1
+      },
+      "bound": "a lower bound: the residual and dynamic taps (has_res, has_dyn) and the state slots written are not counted",
+      "why": "inkling2.cu:58-139: thread c reads its K taps once, the K - 1 past columns of its channel once ((K - 1) x N a launch), and per token cur's channel and writes dst's (2 N a column)"
+     },
+     "why": "inkling2.cu:58-139, launched at :141-160 with grid (ceil(C / 128), runs) and 128 threads: a thread a channel, so gridX x 128 is the taps' N (w: [K, C] contiguous, inkling2.cuh:21-44); the taps are the not_matmul_roles conv_taps cells (a K of the header's conv length), read by no matmul"
+    },
+    {
+     "pattern": "^pad_f32$",
+     "op": "tensor_read",
+     "format_families": [
+      "float"
+     ],
+     "formats": [
+      "F32"
+     ],
+     "rows_from_grid": {
+      "axis": 1,
+      "minus": [
+       1
+      ],
+      "graph_fact": "inkling2.cpp:376 ggml_pad(ctx0, layer.attn_rel_bias, 0, 1, 0, 0): the pad of 1 is a model graph's, not the kernel's (its lp1/rp1 are launch arguments, pad.cu:10-14, which the trace does not record); this row depends on it",
+      "why": "pad.cu:67-77: grid (ceil(ne0 / 256), ne1, ne2 x ne3) of the padded output, so its N is gridY less the pad (the graph fact)"
+     },
+     "k_from_grid": {
+      "axis": 0,
+      "per_block": 256,
+      "why": "pad.cu:72 num_blocks = ceil(ne0 / CUDA_PAD_BLOCK_SIZE), pad.cuh:3 CUDA_PAD_BLOCK_SIZE 256"
+     },
+     "bytes": {
+      "elem": "F32",
+      "per_launch": {
+       "kn": 1
+      },
+      "bound": "a lower bound, the pad rows written are not counted",
+      "why": "pad.cu:10-45: each element of src read once and written once into dst"
+     },
+     "why": "pad.cu:10-77 (GGML_OP_PAD): a launch copies its source into a padded output; joined only where the source is a header tensor (F32, K by gridX, N by gridY less the pad)"
+    },
+    {
+     "pattern": "^mul_mat_q_few$",
+     "op": "matmul",
+     "act": "F32",
+     "rows_per_block": [
+      16
+     ],
+     "format_families": [
+      "ggml_legacy",
+      "ggml_k",
+      "ggml_iq"
+     ],
+     "min_k": 2048,
+     "template": {
+      "format": {
+       "arg": 0,
+       "as": "ggml_id",
+       "pattern": "^\\(ggml_type\\)(\\d+)$"
+      },
+      "why": "ggml-cuda/mmq-few.cu: mul_mat_q_few<type, ncg, nmt, has_ids, ...> specializes on the weight format for both dense and routed launches."
+     },
+     "by_target": {
+      "nvidia_sm120": {
+       "min_cols": {
+        "Q3_K": 3,
+        "Q5_K": 3,
+        "Q4_K": 4,
+        "Q6_K": 4,
+        "IQ4_NL": 4,
+        "Q8_0": 5,
+        "IQ3_S": 5,
+        "IQ4_XS": 6
+       }
+      }
+     },
+     "why": "the stack's few-row MMQ (mmq-few.cu): 16 rows per block; taken only for K >= 2048 and at least the format's column count, tuned per chip (ggml_cuda_mmq_few_min_ncols, measured on the 5090); a format with no min_cols entry never takes it"
+    },
+    {
+     "pattern": "^mul_mat_vec_q$",
+     "op": "matmul",
+     "act": "F32",
+     "format_families": [
+      "ggml_legacy",
+      "ggml_k",
+      "ggml_iq"
+     ],
+     "by_target": {
+      "nvidia_sm120": {
+       "rows_per_block": {
+        "1": [
+         1
+        ],
+        "more": [
+         2
+        ]
+       },
+       "rows_per_block_by_format": {
+        "Q1_0": {
+         "1": [
+          2
+         ],
+         "more": [
+          2
+         ]
+        },
+        "Q2_K": {
+         "1": [
+          2
+         ],
+         "more": [
+          2
+         ]
+        },
+        "Q3_K": {
+         "1": [
+          2
+         ],
+         "more": [
+          2
+         ]
+        },
+        "IQ1_S": {
+         "1": [
+          2
+         ],
+         "more": [
+          2
+         ]
+        },
+        "IQ1_M": {
+         "1": [
+          2
+         ],
+         "more": [
+          2
+         ]
+        }
+       }
+      }
+     },
+     "template": {
+      "format": {
+       "arg": 0,
+       "as": "ggml_id",
+       "pattern": "^\\(ggml_type\\)(\\d+)$"
+      },
+      "columns": {
+       "arg": 1
+      },
+      "rows_per_block": {
+       "arg": 3,
+       "equals": "(bool)1",
+       "from": "block_y"
+      },
+      "fused_tensors": {
+       "arg": 2,
+       "equals": "(bool)1",
+       "count": 2
+      },
+      "why": "mmvq.cu template <ggml_type type, int ncols_dst, bool has_fusion, bool small_k, ...> mul_mat_vec_q (b12521 :626, b12681 :693): type is the weight's ggml type id, ncols_dst the columns; small_k at one column puts nwarps rows in a block (calc_rows_per_block, b12521 :600-606, b12681 :632-638) and nwarps is the block's y (calc_launch_params: block_dims(warp_size, nwarps, 1)). b12681 :619-645 mmvq_two_rows_ncols1: generic NVIDIA uses two rows for Q1_0, Q2_K, Q3_K, IQ1_S and IQ1_M when not small_k. has_fusion may read a second matrix (fusion.gate); join still requires header counts to match."
+     },
+     "ids_grid": {
+      "axis": 1,
+      "equals": "experts_used",
+      "plus": [
+       0,
+       1
+      ],
+      "why": "the one-token MUL_MAT_ID path runs this kernel with ids (mmvq.cu b12681 :735, b12521 :668: channel_x = ids[channel_dst] at ncols_dst 1): grid y = nchannels_dst = the experts a token uses (+1 when a shared expert is fused, fusion.shared_up, b12681 :1298); a dense decode matmul's weight has one channel (grid y 1)"
+     },
+     "why": "ggml-cuda/mmvq.cu: rows per block from the chip's table (NVIDIA generic: 1 at one column, 2 above); whatever the few-row path does not take"
+    },
+    {
+     "pattern": "^mul_mat_vec_q_moe$",
+     "op": "expert_matmul",
+     "act": "F32",
+     "tensors_per_launch": [
+      1,
+      2
+     ],
+     "format_families": [
+      "ggml_legacy",
+      "ggml_k",
+      "ggml_iq"
+     ],
+     "by_target": {
+      "nvidia_sm120": {
+       "rows_per_block": {
+        "1": [
+         1
+        ],
+        "more": [
+         2
+        ]
+       }
+      }
+     },
+     "template": {
+      "format": {
+       "arg": 0,
+       "as": "ggml_id",
+       "pattern": "^\\(ggml_type\\)(\\d+)$"
+      },
+      "why": "mmvq.cu template <ggml_type type, int c_rows_per_block, bool has_fusion> mul_mat_vec_q_moe (b12521 + arkey_ie_mods hip-merge tree :889-891; b12681 :954): type is the weight's ggml type id, so a launch's own template says its format and each format is its own unit"
+     },
+     "why": "the routed experts (MUL_MAT_ID, mmvq.cu): one launch reads the gate and the up matrix together when both have one shape and format (mmvq.cu:905), else one each; which experts it reads is the router's"
+    },
+    {
+     "pattern": "^flash_attn_(ext|tile)(_|$)",
+     "op": "attention",
+     "template": {
+      "kv_formats": {
+       "pattern": "^\\(ggml_type\\)(\\d+)$",
+       "why": "the first two ggml_type arguments are the K and V formats: flash_attn_ext_f16<DKQ, DV, ncols1, ncols2, softcap, V_is_K_view, sparse, type_K, type_V> (fattn-mma-f16.cuh:1844), flash_attn_ext_vec<D, ncols, type_K, type_V, ...> (fattn-vec.cuh:19), flash_attn_tile<DKQ, DV, ncols1, ncols2, softcap, indexed_bias, type_K, type_V, use_kv_rows> (fattn-tile.cuh:694; llama.cpp master 8e23278c7); a template with none (v1.0.0's tile: F16 only) reads --kv-type, a lower bound for a quantized cache"
+      },
+      "column_tile": {
+       "kernels": {
+        "flash_attn_tile": {
+         "arg": 2,
+         "when": [
+          {
+           "arg": 3,
+           "equals": "(int)1"
+          },
+          {
+           "arg": 0,
+           "at_most": 256
+          }
+         ],
+         "dispatch": "llama.cpp.fattn_tile.q8_0.d128.bias"
+        }
+       },
+       "why": "the queries a block takes: flash_attn_tile<DKQ, DV, ncols1, ncols2, ...> (fattn-tile.cuh:694, 8e23278c7) runs ncols1 query columns a block at ncols2 1 (an indexed bias forces ncols2 1: :1185-1193); which query counts a launch of a tile serves is the engine's switch, the dispatch's columns_to_ncols of the named data/region_reference.json attention_rows row (launch_fattn_tile_switch_ncols1: > 16 -> 32, > 8 -> 16, > 4 -> 8, > 2 -> 4, else 2; max_cols 32 for DKQ <= 256 on CUDA: `when` holds ncols2 1 and DKQ <= 256). A kernel with no entry here (flash_attn_ext_f16 packs heads by ncols2 and has its own switch; flash_attn_ext_vec), a template the trace does not give, or another ncols2 leaves the row's columns unknown, said"
+      }
+     },
+     "why": "ggml-cuda/fattn*.cu (flash_attn_ext_f16, flash_attn_ext_vec, flash_attn_tile; their combine and stream-K fixups are not): one launch per attention layer, reading that layer's KV cells (all of them, a sliding-window layer's window, or a sparse path's selection)"
+    },
+    {
+     "pattern": "^gated_delta_net_cuda$",
+     "op": "recurrent_state",
+     "act": "F32",
+     "state": "F32",
+     "why": "ggml-cuda/gated_delta_net.cu (GGML_OP_GATED_DELTA_NET): reads the layer's state (rank heads x state x inner/rank, F32) once and writes it back (once; with keep_rs one snapshot per token, up to the columns), and per column reads q and k (groups x state), v (inner), gate and beta (rank each) and writes the output (inner)"
+    },
+    {
+     "pattern": "^dequantize_block_q8_0_f16$",
+     "op": "convert",
+     "elements": {
+      "structure": "the f16 copy of a q8_0 tensor (the KV cache ahead of a dense attention, or a weight ahead of cuBLAS) that only the next kernel reads: a consumer reading q8_0 needs none of it, so its bytes are structure, reported and kept out of the floor (its time stays a gap)",
+      "blocks": 0,
+      "per_block": {
+       "const": 2048
+      },
+      "exact_if": {
+       "arg": 0,
+       "equals": "(bool)0"
+      },
+      "read": "Q8_0",
+      "write": "F16",
+      "why": "convert.cu:44-80, launched at :267-275 with grid ceil(k / CUDA_Q8_0_NE_ALIGN) (2048, convert.cu:6) and 32 threads: block b converts elements [2048 b, 2048 b + 2048) of a contiguous q8_0 tensor to f16. need_check (template arg 0) is false only when k % 2048 == 0, so then gridX x 2048 is k exactly; else k lies in ((gridX - 1) x 2048, gridX x 2048] (llama.cpp b12681 port, cx-qwen4-783)"
+     },
+     "why": "the q8_0 to f16 convert ahead of a dense attention over a q8_0 KV cache (and of cuBLAS over a q8_0 weight): it reads every q8_0 element once and writes it once as f16; its bytes are the launch's element count from its grid (no join to the header: the tensor is the KV cache or a weight, whichever the graph converts)"
+    },
+    {
+     "pattern": "^k_get_rows$",
+     "op": "convert",
+     "elements": {
+      "structure": "a dequantized float copy of quantized rows that only the next kernel reads: a consumer reading the rows in their own format needs none of it; structure bytes, kept out of the floor",
+      "rows": 0,
+      "blocks": 1,
+      "planes": 2,
+      "per_block": {
+       "block_x": 2
+      },
+      "cap": 65535,
+      "read": {
+       "arg": 2,
+       "pattern": "dequantize_(\\w+)",
+       "as": "ggml_name"
+      },
+      "write": {
+       "arg": 3,
+       "as": "c_type"
+      },
+      "index_bytes": 4,
+      "why": "getrows.cu:5-42, launched at :166-187: grid (ne10 rows gathered, ceil(ne00 / (2 x 256)) capped at 65535, ne11 x ne12 capped at 65535) of 256 threads, two elements a thread: each gathered row reads its ne00 quantized elements (format: the template's dequantize kernel) and its int32 id and writes ne00 elements of dst_t; ne00 lies in ((gridY - 1) x 2 x blockX, gridY x 2 x blockX]"
+     },
+     "why": "a gather of quantized rows (a q8_0 KV or index row set) dequantized into float: bytes from the launch's grid, a range (the row length is the graph's)"
+    },
+    {
+     "pattern": "^k_get_rows_float$",
+     "op": "convert",
+     "elements": {
+      "rows": 0,
+      "blocks": 1,
+      "planes": 2,
+      "per_block": {
+       "block_x": 1
+      },
+      "cap": 65535,
+      "read": {
+       "arg": 0,
+       "as": "c_type"
+      },
+      "write": {
+       "arg": 1,
+       "as": "c_type"
+      },
+      "index_bytes": 4,
+      "why": "getrows.cu:282-293: grid (ne10 rows gathered, ceil(ne00 / 256) capped at 65535, ne11 x ne12 capped at 65535) of 256 threads, one element a thread: each gathered row reads ne00 src0_t elements and its int32 id and writes ne00 dst_t; ne00 lies in ((gridY - 1) x blockX, gridY x blockX] (the vec path is k_get_rows_float_vec, another name)"
+     },
+     "why": "a gather of float rows: bytes from the launch's grid, a range (the row length is the graph's)"
+    }
+   ],
+   "decode": {
+    "tokens_from_prompt": 1,
+    "draft_forwards": {
+     "per_draft_token": 1,
+     "per_main_forward": 1,
+     "uncounted_per_step": 1
+    },
+    "block_draft": {
+     "meta": "block_size",
+     "kinds": [
+      {
+       "kind": "dspark",
+       "tensor": "markov_w1.weight",
+       "flag": {
+        "meta": "sample_from_anchor",
+        "default": true
+       },
+       "when": {
+        "true": {
+         "less": 0,
+         "anchor": 0
+        },
+        "false": {
+         "less": 1,
+         "anchor": 1
+        }
+       },
+       "why": "a Markov head (llama.cpp master 8e23278c7 src/models/dflash.cpp:39-44: markov_w1.weight picks VARIANT_DSPARK); anchor-first (dflash.sample_from_anchor, default true, common/speculative.cpp:1376, :1398) drafts the whole block (:1428-1431) in n_draft columns (:1516), else block - 1 in n_draft + 1"
+      },
+      {
+       "kind": "dflash2",
+       "tensor": "selector_hidden.weight",
+       "anchor_product": {
+        "rank":"selector_rank", "choices":"selector_top_k",
+        "tables":["selector_successor.weight","selector_predecessor.weight"],
+        "product":"mul_mat_vec_f", "gather":"k_get_rows_float", "gate":"mul_mat_f", "broadcast":"k_bin_bcast",
+        "source":"7433bff50 src/models/dflash2.cpp:20-22,288,306-324,341-348. score_run with one anchor predecessor multiplies gathered successors by a conditioned predecessor. The selector_hidden product is a separate launch."
+       },
+       "less": 1,
+       "anchor": 1,
+       "why": "a selector head (dflash.cpp:40, :48-49 VARIANT_DFLASH2): block - 1 tokens (speculative.cpp:1647) in n_draft + 1 columns (:1684)"
+      },
+      {
+       "kind": "lilicorr",
+       "key": "lilicorr.hidden_size",
+       "less": 1,
+       "columns": "block",
+       "why": "dflash.cpp:41, :51-52 VARIANT_LILICORR: block - 1 tokens (speculative.cpp:1815) in a pass of block_size columns whatever is asked (:1864)"
+      },
+      {
+       "kind": "dflash",
+       "less": 1,
+       "anchor": 1,
+       "why": "the plain DFlash head (no Markov, selector or LiLiCorr part): block - 1 tokens (speculative.cpp:1016-1018) in n_draft + 1 columns (:1307)"
+      }
+     ],
+     "why": "A block draft head (the DFlash family): its header states <arch>.block_size, and one pass drafts the whole block: at most block_size - less tokens, the asked count clamped to it (common/speculative.cpp:1080-1086), so its passes a step are drafted / min(k, block_size - less), not one a drafted token, and the verify runs that clamped count + 1. The head's kind is the first row whose tensor (or metadata key) the header holds; a flag row reads <arch>.<meta> (else its default) to pick `when`. anchor: the pass's columns are its drafted tokens plus that many (columns block: block_size); when that is the catch-up's width a draft row's launches may be both passes' (the join's last-resort regime). A head whose header states no block (an MTP head) keeps per_draft_token. Read by workflow/kernel_ledger.draft_row"
+    },
+    "residency": {
+     "host_buffers": "^CPU|^AMX$|_Host$",
+     "why": "the host-memory buffer types ggml names (ggml-backend.cpp CPU and CPU_Mapped; ggml-cpu: CPU_REPACK, CPU_HBM, CPU_KLEIDIAI, CPU_RISCV64_SPACEMIT, AMX; a GPU backend's pinned host buffer <name>_Host, ggml-cuda.cu GGML_CUDA_NAME \"_Host\", ggml-vulkan.cpp GGML_VK_NAME \"_Host\"); every other buffer is a device's (CUDA0, ROCm0, MUSA0, MTL0, Vulkan0, SYCL0, CANN0, ...), so a device name BoltBeam has not seen is never refused"
+    },
+    "host_rows_element_bytes": 4,
+    "draft_hidden_rows": true,
+    "why": "llama-server, read from llama.cpp master 7592b61d3 and checked on its 2026-11-12 Flash-Next MTP trace (k 3, 8 requests: every count matched). The prompt samples the first token; its forwards are however many the server runs (batches, checkpoint splits, catch-ups), found by the driver's first-token mark, never counted here. After every batch of the model, server-context.cpp runs common_speculative_process, one catch-up decode of the draft context (common/speculative.cpp common_speculative_impl_draft_mtp, skipped only for a head sharing the target's KV), and draft() one decode per drafted token; a draft pass whose token falls under p_min is run and not counted as drafted, and ends that step's drafting (draft() stops at it): at most one uncounted pass a step (uncounted_per_step), as the 2026-11-12 Flash-Next trace shows (0 to 3 a request of ~100 steps); a build that runs the catch-up and the first draft pass with no result read between them shows one forward of both passes' launches, counted as both (on Flash-Next a catch-up runs 11 per-layer launches, a draft pass 21, the two together 32; the prompt is two forwards of the model, a checkpoint split, and one catch-up). residency: where the target model's weights went is read from its weight buffers (llama-model.cpp load_tensors \"model buffer size\", printed only at -lv 4, so the driver's --residency-probe loads the same command once at -lv 4 first); host-side buffers may hold only the host input tables. draft_hidden_rows: the MTP context uploads a hidden row of n_embd floats per token (common/speculative.cpp llama_set_embeddings_nextn_rows), as large as a token embedding row, so a copy of that size is ambiguous. host_rows_element_bytes (a named engine fact, not in the model file): the input tables llama.cpp keeps in host RAM (workflow/recommend.HOST_ONLY) are gathered there by GET_ROWS, whose output is F32 (ggml.c ggml_get_rows), and copied in: 4 bytes an element of a row"
+   },
+   "class_rows": [
+    {"pattern":"^head_topk_(producer|reduce|final)$","class":"output_head","why":"dhead_topk.cuh vocabulary projection and two reduction stages"},
+    {"pattern":"^hc_fused_kernel$","class":"hyper_connection","why":"qwen4-xl-hc.cu persistent combine and activation read"},
+    {"pattern":"^fx_late_wait_kernel$","class":"program_wait","why":"fixed-prog.cu:658 host ready flag spin, not model compute"},
+    {"pattern":"^verify_attn(_merge)?$","class":"attention","why":"qwen4-xl verify sparse attention and split merge"},
+    {"pattern":"^qsa_prepare$","class":"kv_write","why":"QSA norm and position prepare with cache write"},
+    {
+     "pattern": "^top_k_|mask_to_sparse|^block_topk_cluster_kernel$",
+     "class": "sparse_select",
+     "why": "the sparse attention's selection: the radix top-k over the indexer's scores, the mask it builds and its compaction to indices (ggml-cuda top-k, flash_attn_mask_to_sparse_indices; arkey indexer module, indexer/topk-fused)"
+    },
+    {
+     "pattern": "^lightning_indexer|^block_scores_q4_kernel$",
+     "class": "indexer",
+     "why": "the sparse attention's indexer, scoring the pooled keys (lightning_indexer_kernel_*)"
+    },
+    {
+     "pattern": "^rope|^k_set_rows",
+     "class": "kv_write",
+     "why": "the KV cache write of a forward's new tokens and their position encoding (rope_*, k_set_rows*: SET_ROWS into the cache)"
+    },
+    {
+     "pattern": "^kvs_",
+     "class": "kv_stream",
+     "why": "the KV stream's paging kernels (arkey kv/kv-stream, kvs_*): the cells it moves into and out of the resident window"
+    }
+   ],
+   "summary_groups": {
+    "sparse": [
+     {
+      "name": "sparse selection + KV stream + indexer + matmuls tied to no tensor",
+      "classes": [
+       "sparse_select",
+       "kv_stream",
+       "indexer",
+       "matmul_unjoined"
+      ],
+      "why": "the four small rows a hand summary of the sparse attention's side work kept as one; checked: each class in one group"
+     }
+    ],
+    "glue": [
+     {
+      "name": "glue: small kernels + recurrent layers + KV write",
+      "classes": [
+       "small",
+       "recurrent",
+       "kv_write"
+      ],
+      "why": "the norms, elementwise, short convs and KV writes another engine fuses into one launch (its glue row, in the owner half): one row to set beside it"
+     }
+    ]
+   },
+   "prefill_phase": {
+    "draft": "other_backends",
+    "why": "llama-server runs the draft head in its own llama_context, a backend with its own CUDA stream, so its prefill catch-up is submitted on that stream (measured: target stream 15, draft 17). The split reads each launch's submit stream (time_budget.submit_streams), not the trace's: a captured graph's kernels run on the graph's own streams (measured: the target's prompt graphs on streams 250-272), which the stream rule (until 2026-12-04) counted as the draft's"
+   }
+  },
+  "vllm": {
+   "also": [],
+   "decode": {
+    "tokens_from_prompt": 1,
+    "draft_forwards": null,
+    "residency": null,
+    "host_rows_element_bytes": null,
+    "draft_hidden_rows": false,
+    "why": "vLLM v1 (v1/spec_decode/eagle.py propose, the MTP proposer): the prefill samples the first token (the driver's mark: the request's first_token_ts, an engine-core time.monotonic stamp, v1/metrics/stats.py); the k draft passes run on the GPU after the verify with their tokens kept on the device, read back with the step's result, so they are inside the step, not forwards of their own. residency null: where the weights went is not read for vLLM, so its bound says not checked; no input table in host RAM. Not yet checked on a trace"
+   },
+   "rows": [
+    {
+     "pattern": "^fused_moe_kernel|^fused_marlin_moe|^marlin_moe|moe_wna16|^grouped_gemm",
+     "family": "expert_mmq",
+     "why": "vLLM's fused MoE matmuls (model_executor/layers/fused_moe: the Triton fused_moe_kernel, the Marlin MoE path)"
+    },
+    {
+     "pattern": "^moe_align|^topk_softmax|^moe_sum|^count_and_sort|^grouped_topk|^moe_permute|^moe_unpermute",
+     "family": "expert_routing",
+     "why": "vLLM's MoE routing: top-k, the align-and-sort of tokens by expert, the sum of the experts' outputs"
+    },
+    {
+     "pattern": "^_topk_log_softmax|^_gumbel_sample|^gatherTopK|^computeBlockDigitCounts|^computeDigitCumSum|^computeBlockwiseWithinKCounts|^_ranks_kernel|^radixSort|^argmax|^_compute_probs|^_rejection|^rejection_",
+     "family": "sampling",
+     "why": "vLLM's sampler and the speculative rejection sampler: the recorded vLLM trace ~/vllm-bench/runs/prof_spec64.1.sqlite (2026-09-25) holds _topk_log_softmax_kernel, _gumbel_sample_kernel, gatherTopK, computeBlockDigitCounts, computeDigitCumSum, computeBlockwiseWithinKCounts (torch.topk) and _ranks_kernel once per step"
+    },
+    {
+     "pattern": "^_selective_scan|^_causal_conv1d|^_chunk_scan|^_chunk_state|^_state_passing|^_bmm_chunk|mamba|^fused_recurrent|^chunk_gated_delta|^fused_gdn",
+     "family": "recurrent",
+     "why": "the Mamba and gated-delta-net kernels (the same recorded trace: _selective_scan_update_kernel, _causal_conv1d_update_kernel, precopy_mamba_align_fused_kernel)"
+    },
+    {
+     "pattern": "^reshape_and_cache|^rotary|^flash_fwd|^paged_attention",
+     "family": "attention",
+     "why": "the KV write, rope and the attention kernels (flash_fwd_splitkv_kernel in the recorded trace)"
+    },
+    {
+     "pattern": "^vectorized_gather|^index_elementwise|^_scatter_gather",
+     "family": "row_gather",
+     "why": "torch's gathers and index kernels (the embedding lookup among them)"
+    },
+    {
+     "pattern": "^triton_red_fused|^triton_poi_fused|rms_norm|^elementwise_kernel|^vectorized_elementwise|^unrolled_elementwise|^act_and_mul|^silu_and_mul",
+     "family": "elementwise",
+     "why": "the torch.compile fused norms and activations (triton_red_fused_*, triton_poi_fused_*) and torch's elementwise kernels"
+    }
+   ]
+  }
+ },
+ "vendors": {
+  "nvidia": {
+   "rows": [
+    {
+     "pattern": "^Kernel2$|cutlass|^nvjet|cublas|gemm|^splitKreduce|xmma|^sm\\d+_xmma",
+     "family": "dense_gemm",
+     "why": "cuBLAS and CUTLASS GEMM kernels (Kernel2 is CUTLASS's device kernel name)"
+    },
+    {
+     "pattern": "^DeviceReduce|^DeviceScan|^DeviceRadixSort|^reduce_1Block|^dot_kernel",
+     "family": "elementwise",
+     "why": "CUB's device reductions and scans and cuBLAS's dot (dot_kernel, reduce_1Block_kernel): small library kernels with no weight (the 2026-11-18 Flash-Next decode traces)"
+    },
+    {
+     "pattern": "^kernel$",
+     "family": "dense_gemm",
+     "why": "cuBLAS's GEMV: its short name is `kernel` (demangled internal::gemvx::kernel<..., cublasGemvParamsEx<...>>, the vendor origins row below; ggml's strided-batched F32 GEMV on the 2026-11-28 Inkling trace). Read after every engine row, so an engine kernel of that name is the engine's"
+    }
+   ],
+   "origins": [
+    {
+     "demangled": "cutlass::",
+     "origin": "vendor",
+     "library": "CUTLASS",
+     "why": "a CUTLASS device kernel (cutlass::Kernel2<...>; cuBLAS ships them)"
+    },
+    {
+     "demangled": "cublasLt::|internal::gemvx::",
+     "origin": "vendor",
+     "library": "cuBLAS",
+     "why": "cuBLAS's own kernels: cublasLt::splitKreduce_kernel, internal::gemvx::kernel (short name `kernel`)"
+    },
+    {
+     "pattern": "^dot_kernel$|^reduce_1Block_kernel$|^nvjet|xmma",
+     "origin": "vendor",
+     "library": "cuBLAS",
+     "why": "cuBLAS's dot and its one-block reduce, nvjet and xmma GEMMs"
+    },
+    {
+     "demangled": "\\bcub::",
+     "origin": "vendor",
+     "library": "CUB",
+     "why": "a CUB device algorithm (cub::...DeviceReduceSingleTileKernel)"
+    }
+   ],
+   "compute_rows": [
+    {
+     "demangled": "cutlass::|cublasLt::splitKreduce|internal::gemvx::",
+     "compute": [
+      "F1"
+     ],
+     "why": "a library GEMM / GEMV and its split-K reduce"
+    },
+    {
+     "pattern": "^nvjet|xmma|gemm",
+     "compute": [
+      "F1"
+     ],
+     "why": "a library GEMM"
+    },
+    {
+     "pattern": "^dot_kernel$|^reduce_1Block_kernel$|^DeviceReduce|^DeviceScan",
+     "compute": [
+      "F3"
+     ],
+     "why": "library reductions and scans"
+    }
+   ]
+  },
+  "amd": {
+   "rows": [
+    {
+     "pattern": "Cijk_|rocblas|hipblaslt|gemm",
+     "family": "dense_gemm",
+     "why": "rocBLAS / hipBLASLt (Tensile) GEMM kernels"
+    }
+   ]
+  }
+ },
+ "any": [
+  {
+   "pattern": "flash|attention",
+   "family": "attention",
+   "why": "a kernel that names attention"
+  }
+ ],
+ "classes": [
+  "program_wait", "hyper_connection",
+  "output_head",
+  "expert_matmul",
+  "expert_routing",
+  "dense_quant",
+  "dense_float",
+  "dense",
+  "matmul_unjoined",
+  "attention",
+  "kv_write",
+  "sparse_select",
+  "indexer",
+  "recurrent",
+  "small",
+  "sampling",
+  "kv_stream",
+  "weight_prefetch",
+  "other"
+ ],
+ "unattributed": [
+  "matmul_unjoined",
+  "other"
+ ],
+ "unseen": {
+  "prefix": "unseen:",
+  "family_class": "other",
+  "why": "A decode launch whose name matches no family row (data/kernel_registry.json: family other, and no class row here) is its own class unseen:<kernel key> (workflow/kernel_keys: symbol<template>|b<block>|g<grid>) with its measured time, never lumped into `other`: the reconciliation still sums, and the unattributed share (the 5% backstop) counts these rows as it counts the classes listed in `unattributed`. The map's check `kernels no family row knows` fails while their time a step is above z standard errors of the step (ingest review finding 7). A prefill keeps `other` (its launches are not keyed)."
+ },
+ "matmul": {
+  "expert_matmul": "expert_matmul",
+  "float": "dense_float",
+  "quantized": "dense_quant",
+  "unsplit": "dense",
+  "unjoined": "matmul_unjoined"
+ },
+ "class_note": "The session map's kernel classes (workflow/session_map.py, read only there). A launch's class is, in order: the output head when its matmul computes the vocabulary's rows (the header's lm_head); an engine row below whose pattern matches its name (the engine's rows, then those of the engines it lists in kernel_registry.json `also`); a matmul by its op (data/kernel_registry.json shapes rows, or an installed manifest's entry) and the format family of the tensors a decode's join ties it to (a prefill has no join: its dense matmuls are one class, `unsplit`; a decode matmul tied to none is `unjoined`); else its family (data/kernel_registry.json) through `families`. A class names what the search would have to express, not a model's role: rows are keyed by kernel class and phase. `unattributed` lists the classes whose time the map cannot put a floor under (no family, or a matmul tied to no tensor): their share of the step is the map's own coverage check. Words for every class are in data/plain_words.json session_map.classes.",
+ "byte_moving_ops": {
+  "note": "Shapes-row ops (engines.<engine>.shapes[].op) whose work is moving bytes: a convert or gather reads a tensor and writes it again, so its floor is bytes / bandwidth. Where such a row's bytes are unknown, or its byte range's high end outweighs its launch term, its launch-count floor is only a lower bound and the ledger names the binding 'bytes U', never launch (kernel_ledger.launch_limits). Keyed by the attributed shapes row, never by a kernel label (labels are never for attribution). A kernel with no shapes row (k_set_rows_quant, rope_multi: the KV write and position encoding class) keeps its launch binding. The launch cost t0 is fitted without these rows (kernel_ledger.ledger). Qwen4 transfer audit 2026-12-17, integration review the same day.",
+  "ops": ["convert"]
+ },
+ "labels": {
+  "note": "What a captured kernel is, by words in the name a capture tool reports; for labels and the pairing walk's landmarks only, never for attribution. Read only through collectors/kernel_kind.py. ORDER MATTERS: kind_of takes the first row of `words` whose word is in the name, then the first row of `prefixes` the name starts with, else `other`. A name that says what it is comes before a library's name, and the GEMV words before the elementwise ones. The GEMV words are the rows of kind `unattributed`. An engine that renames a kernel changes this table: the engine-upgrade audit reviews the classification diff before a pin moves (docs/engine-upgrade-audit.md).",
+  "unattributed": "weight kernel, unattributed",
+  "kinds": [
+   "attention",
+   "recurrent",
+   "norm",
+   "quantize",
+   "rope",
+   "KV cache write",
+   "copy",
+   "elementwise",
+   "reduce",
+   "transform",
+   "weight kernel, unattributed"
+  ],
+  "words": [
+   {
+    "word": "delta_net",
+    "kind": "recurrent"
+   },
+   {
+    "word": "delta_rule",
+    "kind": "recurrent"
+   },
+   {
+    "word": "causal_conv1d",
+    "kind": "recurrent"
+   },
+   {
+    "word": "ssm_",
+    "kind": "recurrent",
+    "why": "Mamba's and the gated delta net's scan and conv kernels (ssm_conv, ssm_scan)"
+   },
+   {
+    "word": "selective_scan",
+    "kind": "recurrent",
+    "why": "TensorRT-LLM's _selective_scan_update_kernel is Mamba's recurrent scan (Nemotron 3.5 on an H200, 2026-11-09)"
+   },
+   {
+    "word": "RMSNorm",
+    "kind": "norm",
+    "why": "before flash: flashinfer::norm::RMSNormKernel is a norm, not attention (Nemotron 3.5 on an H200, 2026-11-09)"
+   },
+   {
+    "word": "flash",
+    "kind": "attention"
+   },
+   {
+    "word": "attention",
+    "kind": "attention"
+   },
+   {
+    "word": "softmax",
+    "kind": "attention"
+   },
+   {
+    "word": "rms_norm",
+    "kind": "norm"
+   },
+   {
+    "word": "norm",
+    "kind": "norm"
+   },
+   {
+    "word": "quantize",
+    "kind": "quantize"
+   },
+   {
+    "word": "rope",
+    "kind": "rope"
+   },
+   {
+    "word": "set_rows",
+    "kind": "KV cache write"
+   },
+   {
+    "word": "copy",
+    "kind": "copy"
+   },
+   {
+    "word": "cpy",
+    "kind": "copy"
+   },
+   {
+    "word": "COPY",
+    "kind": "copy"
+   },
+   {
+    "word": "get_rows",
+    "kind": "copy"
+   },
+   {
+    "word": "concat",
+    "kind": "copy"
+   },
+   {
+    "word": "convert",
+    "kind": "copy",
+    "why": "a type conversion (convert_unary, convert_unary_cont_vec4, ggml-cuda/convert.cu): reads a tensor in one format and writes it in another"
+   },
+   {
+    "word": "splitKreduce",
+    "kind": "reduce",
+    "why": "cuBLAS/cuBLASLt's split-K reduction after a splitK GEMM. This row and the helper rows after it carry no model weight: the pairing walk reads them as no projection slot (Nemotron 3.5 TensorRT-LLM on an H200, 2026-11-09)"
+   },
+   {
+    "word": "reduce_kernel",
+    "kind": "reduce",
+    "why": "torch's reduce_kernel (sum, argmax)"
+   },
+   {
+    "word": "DeviceScan",
+    "kind": "reduce",
+    "why": "CUB's device scan"
+   },
+   {
+    "word": "Sort",
+    "kind": "reduce",
+    "why": "torch's sort (topk's bitonicSortKVInPlace) and an MoE dispatch's expert map build (TensorRT-LLM's fusedBuildExpertMapsSortFirstToken)"
+   },
+   {
+    "word": "elementwise_kernel",
+    "kind": "elementwise",
+    "why": "torch's elementwise_kernel family (vectorized/unrolled, index, scatter/gather, fills, compares, arange)"
+   },
+   {
+    "word": "indexSelect",
+    "kind": "copy",
+    "why": "torch's index_select gather"
+   },
+   {
+    "word": "expandInputRows",
+    "kind": "copy",
+    "why": "an MoE dispatch's gather of each expert's rows"
+   },
+   {
+    "word": "computeStrides",
+    "kind": "elementwise",
+    "why": "an MoE grouped GEMM's stride table"
+   },
+   {
+    "word": "bin_bcast",
+    "kind": "elementwise"
+   },
+   {
+    "word": "topk",
+    "kind": "reduce"
+   },
+   {
+    "word": "reduction",
+    "kind": "reduce"
+   },
+   {
+    "word": "fwht",
+    "kind": "transform",
+    "why": "a fast Walsh-Hadamard transform rotates activations and reads no weights"
+   },
+   {
+    "word": "mul_mat_vec",
+    "kind": "weight kernel, unattributed",
+    "why": "a GEMV no role took: weight time outside the limit, and the capture has no bytes for it. The GEMV words come before the elementwise ones: mul_mat_vec holds mul, and a 2 ms GEMV is not elementwise work"
+   },
+   {
+    "word": "kernel_mul_mv",
+    "kind": "weight kernel, unattributed",
+    "why": "Metal's GEMV (collectors/engine_kernels.py)"
+   },
+   {
+    "word": "gemv",
+    "kind": "weight kernel, unattributed",
+    "why": "a GEMV by name"
+   },
+   {
+    "word": "silu",
+    "kind": "elementwise"
+   },
+   {
+    "word": "glu",
+    "kind": "elementwise"
+   },
+   {
+    "word": "add",
+    "kind": "elementwise"
+   },
+   {
+    "word": "mul",
+    "kind": "elementwise"
+   }
+  ],
+  "prefixes": [
+   {
+    "prefix": "r_",
+    "kind": "reduce",
+    "why": "tinygrad's generated kernel names"
+   },
+   {
+    "prefix": "E_",
+    "kind": "elementwise",
+    "why": "tinygrad's generated kernel names"
+   }
+  ]
+ }
+}

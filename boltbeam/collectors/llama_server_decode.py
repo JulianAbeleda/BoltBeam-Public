@@ -4,8 +4,7 @@ the build's fork row (data/engine_families.json flags, capture_settings.missing_
 build's llama-bench lacks and its llama-server has is run here, by the same provider (llama.cpp) and into the same
 trace files, so the tie-out and the reports read it as any llama.cpp run.
 
-The server is $BOLTBEAM_LLAMA_SERVER, else the llama-server beside the run's llama-bench (one build), else llama-server
-on PATH, else the one beside the llama-bench the engine scan saved. Any python3 runs
+The server is the selected build's (collectors/engine_builds.selected): one build, never another build's server. Any python3 runs
 boltbeam/runtime/llama_server_decode_drive.py, which starts it on its own port with the run's flags and stops that one process when it ends.
 
 Whole step: the server's own timings, predicted_n over predicted_ms, at each requested context, one stream.
@@ -18,7 +17,6 @@ from __future__ import annotations
 import json
 import os
 import pathlib
-import shutil
 import sys
 from typing import Any, Callable
 
@@ -28,7 +26,7 @@ PROVIDER = "llama.cpp"
 PROVIDER_ID = "llama.cpp/llama-server-decode"
 COLLECTOR_ID = "llama-server-decode"
 TOOL = "llama-server"
-WHERE = "$BOLTBEAM_LLAMA_SERVER, beside llama-bench, on PATH or beside the llama-bench the engine scan found"  # find()'s order, for refusals
+WHERE = "in the selected build (--build, $BOLTBEAM_LLAMA_SERVER and the other engine variables, the current build, else PATH or the engine scan)"  # find()'s order, for refusals
 ENV = "BOLTBEAM_LLAMA_SERVER"
 DRIVER = ec.RUNTIME / "llama_server_decode_drive.py"
 TOKENS, REPS = 64, 3
@@ -39,32 +37,28 @@ HEADROOM = 64  # context cells past the prompt and the generated tokens
 
 
 def find(bench:str | None = None, env:dict[str, str] | None = None) -> str | None:
-  """$BOLTBEAM_LLAMA_SERVER, else the llama-server beside llama-bench (the one given, else $BOLTBEAM_LLAMA_BENCH's), else
-  PATH, else, when no llama-bench was named, the llama-server beside the one the engine scan saved (collectors/engine_scan.py):
-  one build, never another build's server for a named bench. The one lookup tune, routing and the MTP measure share."""
-  from boltbeam.collectors import engine_scan
-  env = os.environ if env is None else env
-  bench = bench or env.get("BOLTBEAM_LLAMA_BENCH")
-  if env.get(ENV):
-    return env[ENV] if pathlib.Path(env[ENV]).expanduser().is_file() else None
-  if found := _beside(bench) or shutil.which(TOOL, path=env.get("PATH")):
-    return found
-  return None if bench else _beside(engine_scan.saved("BOLTBEAM_LLAMA_BENCH"))
+  """The llama-server of the selected build (engine_builds.selected), the build of `bench` when one is given (its
+  folder must agree with every engine variable set): one build, never another build's server. None when it has none.
+  The one lookup tune, routing and the MTP measure share."""
+  from boltbeam.collectors import engine_builds
+  return engine_builds.program(PROVIDER, ENV, given=bench, env=env)
 
 
 def server(build:str | pathlib.Path | None = None, env:dict[str, str] | None = None) -> str | None:
   """THE llama.cpp build resolver (tune, Measure MTP, session-ab, routing and the recommended setup all ask here): the
   llama-server of a build given as any of its programs (the screen's llama-bench maps to the server beside it; a
-  folder, to the server in it), else, with no build given, find()'s. A build is never swapped for another one: a given
+  folder, to the server in it, or in its bin/ for a CMake build folder), else, with no build given, find()'s. A build is never swapped for another one: a given
   path with no server is returned as it is, for the caller to refuse."""
   p = pathlib.Path(build).expanduser() if build else None  # only another of the build's own programs (llama-*) maps; any other path stays as given
+  if p is not None and p.is_dir() and not (p / TOOL).is_file() and (p / "bin" / TOOL).is_file():
+    p = p / "bin"   # a CMake build folder: its programs are in bin/
   return find(None, env) if p is None else str(p / TOOL) if p.is_dir() else str(p.parent / TOOL) if p.is_file() and p.name.startswith("llama-") and TOOL not in p.name and (p.parent / TOOL).is_file() else str(build)
 
 
-def _beside(bench:str | None) -> str | None:
-  """The llama-server in the same folder as this llama-bench, when there is one."""
-  beside = pathlib.Path(bench).expanduser().resolve().parent / TOOL if bench else None
-  return str(beside) if beside and beside.is_file() else None
+def build_env(program:str) -> dict[str, str]:
+  """The environment a build's llama-server needs to load its own libraries (libllama, libggml-*: built beside it in
+  bin/): LD_LIBRARY_PATH = its folder. session-ab --arms-file asks here (data/engine_adapters.json build_env)."""
+  return {"LD_LIBRARY_PATH": str(pathlib.Path(program).expanduser().absolute().parent)}
 
 
 def needs_server(run:pathlib.Path, bench:str) -> bool:
@@ -91,7 +85,7 @@ def _flags(run:pathlib.Path, context:int, server:str, *, capture:bool = False) -
   return [*all_layers(flags), *flags]  # every layer on the GPU unless the run places them, as llama-bench is told
 
 
-def measure(run:pathlib.Path, *, bench:str, model:pathlib.Path, target, timing_out:pathlib.Path | None = None,
+def measure(run:pathlib.Path, *, bench:str | None, model:pathlib.Path, target, timing_out:pathlib.Path | None = None,
             say:Callable[[str], None] = lambda _: None) -> pathlib.Path:
   """Step 4 through llama-server: timing_trace.json with one whole-step row per requested context."""
   from boltbeam.artifacts.run_io import load_manifest
@@ -103,7 +97,7 @@ def measure(run:pathlib.Path, *, bench:str, model:pathlib.Path, target, timing_o
   from boltbeam.vocab import SCHEMA_TIMING_TRACE
   server = find(bench)
   if server is None:
-    raise CannotMeasure(f"the requested settings need llama-server, which was not found beside {bench}, in ${ENV} or on PATH",
+    raise CannotMeasure(f"the requested settings need llama-server, which the selected build does not have ({WHERE})",
                         f"export {ENV}=/path/to/llama-server")
   contexts = requested_contexts(run)
   if 0 in contexts:
@@ -111,7 +105,8 @@ def measure(run:pathlib.Path, *, bench:str, model:pathlib.Path, target, timing_o
   flags = _flags(run, max(contexts), server)
   say(f"decode at depths {', '.join(map(str, contexts))}: llama-server")
   log = run / "kernel_compare" / "llama_server_decode.log"
-  rows = ec.run_driver(argv(server, str(model), contexts, flags, log=str(log.with_suffix(".serve.log"))), log=log, cwd=run)
+  from boltbeam.collectors.llama_bench_decode import launch_env
+  rows = ec.run_driver(argv(server, str(model), contexts, flags, log=str(log.with_suffix(".serve.log"))), log=log, cwd=run, env=launch_env(server))
   serve_log = log.with_suffix(".serve.log")
   engine_args.record(run, [server, "-m", str(model), *flags][1:], engine=PROVIDER,
                      log=serve_log.read_text(errors="replace") if serve_log.is_file() else None)
@@ -133,18 +128,18 @@ def measure(run:pathlib.Path, *, bench:str, model:pathlib.Path, target, timing_o
   return out
 
 
-def role_time(run:pathlib.Path, *, target, model:str, model_id:str, context:int, bench:str,
+def role_time(run:pathlib.Path, *, target, model:str, model_id:str, context:int, bench:str | None,
               tokens:int = ROLE_TOKENS) -> dict[str, Any]:
   """The server's kernels per role at one context, one stream (llama_bench_decode.TRACE, as llama-bench's)."""
-  from boltbeam.collectors.llama_bench_decode import TRACE, CannotMeasure
+  from boltbeam.collectors.llama_bench_decode import TRACE, CannotMeasure, launch_env
   server = find(bench)
   if server is None:
-    raise CannotMeasure(f"the requested settings need llama-server, which was not found beside {bench}, in ${ENV} or on PATH",
+    raise CannotMeasure(f"the requested settings need llama-server, which the selected build does not have ({WHERE})",
                         f"export {ENV}=/path/to/llama-server")
   flags = _flags(run, context, server, capture=True)
   raw = run / "kernel_compare" / "llama_server_capture"
   raw.mkdir(parents=True, exist_ok=True)
   return ec.captured_role_time(run, provider=PROVIDER, trace=TRACE, target=target, model_id=model_id, context=context,
-                               tokens=tokens, flush_ms=FLUSH_MS,
+                               tokens=tokens, flush_ms=FLUSH_MS, env=launch_env(server),
                                argv_for=lambda n: argv(server, model, [context], flags, tokens=n, reps=1, once=n,
                                                        log=str(raw / f"llama-server-{n}.log")))

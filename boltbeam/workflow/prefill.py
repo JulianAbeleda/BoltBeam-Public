@@ -13,11 +13,11 @@ Nothing here measures. Every number is read from the run's files.
 """
 from __future__ import annotations
 
-import json
 import pathlib
 from typing import Any
 
 from boltbeam.workflow import tie_out as tie
+from boltbeam.artifacts.run_io import load_manifest, optional_record
 from boltbeam.collectors import replay_overhead
 from boltbeam.collectors.kernel_kind import kind_of
 from boltbeam.collectors.prefill import timing_reference
@@ -25,29 +25,22 @@ from boltbeam.collectors.prefill import timing_reference
 PER = "per prefill"
 
 
-def _read(path:pathlib.Path) -> dict[str, Any]:
-  try:
-    return json.loads(path.read_text())
-  except (OSError, ValueError):
-    return {}
-
-
 def truths(run:pathlib.Path) -> dict[int, dict[str, Any]]:
-  trace = _read(run / "timing_trace.json")
+  trace = optional_record(run / "timing_trace.json")
   return {int(r["context"]): r for r in trace.get("rows") or []
           if r.get("scope") == "whole_step" and r.get("workload") == "prefill" and r.get("prefill_ms")}
 
 
 def failures(run:pathlib.Path) -> dict[int, str]:
   """Prompt lengths the engine could not read, with its words (out of memory at the cap)."""
-  trace = _read(run / "timing_trace.json")
+  trace = optional_record(run / "timing_trace.json")
   return {int(r["context"]): r["failed"] for r in trace.get("rows") or [] if r.get("workload") == "prefill" and r.get("failed")}
 
 
 def tables(run:pathlib.Path) -> dict[int, dict[str, Any]]:
   """The where table at every captured length of the run."""
   from boltbeam.collectors.prefill import TRACE
-  trace, truth = _read(run / TRACE), truths(run)
+  trace, truth = optional_record(run / TRACE), truths(run)
   out = {}
   for length, attr in (trace.get("lengths") or {}).items():
     t = truth.get(int(length)) or {}
@@ -94,9 +87,9 @@ def loss_block(run:pathlib.Path, manifest:dict[str, Any], base:dict[str, Any]) -
     return out
   first = next(iter(truth))
   where = tables(run)
-  trace = _read(run / "timing_trace.json")
+  trace = optional_record(run / "timing_trace.json")
   from boltbeam.collectors.prefill import TRACE
-  captured = _read(run / TRACE).get("lengths") or {}
+  captured = optional_record(run / TRACE).get("lengths") or {}
   for length, row in truth.items():
     w = where.get(length)
     budget = (captured.get(str(length)) or {}).get("time_budget")  # the captured request's time budget (collectors/time_budget.py)
@@ -118,7 +111,7 @@ def loss_block(run:pathlib.Path, manifest:dict[str, Any], base:dict[str, Any]) -
   if not w:  # the capture's own refusal when it said one (prefill.role_time not_captured)
     from boltbeam.collectors.prefill import TRACE
     from boltbeam.collectors.capture_scope import find
-    got = (_read(run / TRACE).get("lengths") or {}).get(str(first)) or {}
+    got = (optional_record(run / TRACE).get("lengths") or {}).get(str(first)) or {}
     out["captured_token"] = cw = captured_whole(got, head, "prefill", head.get("qualification_ms") or head["prefill_ms"], find(run, f"prefill {first}"))
     out["missing"] = ". ".join(filter(None, (got.get("not_captured") or "no prefill captured in the model: step 5 (role time) has not run for this run", (cw or {}).get("words")))).rstrip(".")
   out["prefill_audit"] = audit_at_longest(run, manifest, where)
@@ -134,7 +127,7 @@ def audit_at_longest(run:pathlib.Path, manifest:dict[str, Any], where:dict[int, 
   longest = max(where)
   from boltbeam.target.targets import TARGETS
   target = TARGETS.get(str(manifest.get("target_id")))
-  return audit(run, where[longest], longest, _read(run / TRACE), backend=target.backend if target else None)
+  return audit(run, where[longest], longest, optional_record(run / TRACE), backend=target.backend if target else None)
 
 
 def tie_words(row:dict[str, Any]) -> str:
@@ -161,7 +154,6 @@ def scaled_mfu(where:dict[int, dict[str, Any]], length:int, untraced_ms:float, p
 def curve(run:pathlib.Path, manifest:dict[str, Any]) -> dict[str, Any] | None:
   """Prefill against prompt length for this run's engine: every length of this run and of its sibling prefill runs
   (same model, chip and engine, same runs folder). Per length: prefill ms, tokens/s, MFU, and per row ms and MFU."""
-  from boltbeam.artifacts.run_io import load_manifest
   from boltbeam.collectors.providers import run_provider
   from boltbeam.workflow.run_folder import is_run
   provider = run_provider(run)
@@ -180,7 +172,7 @@ def curve(run:pathlib.Path, manifest:dict[str, Any]) -> dict[str, Any] | None:
       if length in points:
         continue
       w = where.get(length)
-      scaled = None if w or not where else scaled_mfu(where, length, t["prefill_ms"], _read(r / "model_profile.json"))
+      scaled = None if w or not where else scaled_mfu(where, length, t["prefill_ms"], optional_record(r / "model_profile.json"))
       points[length] = {"length": length, "run": r.name, "ms": t["prefill_ms"], "tok_s": t["tok_s"],
                         "batched": t["batched"], "chunk_size": t["chunk"].get("size"), "throttled": t.get("throttled"),
                         "sm_mhz": ((t.get("telemetry") or {}).get("sm_mhz") or {}).get("mean"),

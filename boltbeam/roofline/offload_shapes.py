@@ -14,8 +14,9 @@ HIT_RATES = (0.8, 0.9, 0.95, 0.99)  # the sweep read across when the engine repo
 
 def moe_split(source:str | pathlib.Path, override:dict[str, Any] | None = None) -> dict[str, Any]:
   """dense_bytes (every non-expert tensor once; the input embedding is one row), expert_bytes (what one token selects),
-  expert_total, layers, experts and top_k from the GGUF tensor table. override {experts, bits_per_weight} re-sizes the
+  expert_total, layers, experts and top_k from the GGUF tensor table; loop {start, end, count, blocks, arch, varying} when the header loops blocks. override {experts, bits_per_weight} re-sizes the
   experts for a file not on disk (the same layers, top_k and expert matrices; the result is estimated)."""
+  from boltbeam.profile import decode_roles
   from boltbeam.profile.decode_roles import decode_roofline_inventory_from_gguf
   p = pathlib.Path(source).expanduser()
   if p.is_dir() or p.suffix != ".gguf":
@@ -35,6 +36,9 @@ def moe_split(source:str | pathlib.Path, override:dict[str, Any] | None = None) 
   out = {"estimated": False, "source": f"{p.name} GGUF tensor table", "dense_bytes": dense, "expert_bytes": e_tok, "expert_total": e_total,
          "experts": n, "top_k": k, "layers": len({r["tensor_name"].split(".")[1] for r in exp}),
          "expert_layer_ids": sorted({int(r["tensor_name"].split(".")[1]) for r in exp})}
+  kv, pre = (kv := decode_roles.read_gguf_metadata(p)[0]), f"{kv.get('general.architecture')}."
+  if None not in (lp := [kv.get(f"{pre}loop.{q}") for q in ("start", "end", "count")]):  # blocks [start, end) visited count times a forward
+    out["loop"] = {**dict(zip(("start", "end", "count", "blocks"), map(int, (*lp, kv[pre + "block_count"])))), "arch": pre[:-1], "varying": bool(kv.get(f"{pre}loop.varying"))}
   if override:
     experts, bpw = override.get("experts", n), override.get("bits_per_weight")
     if type(experts) is not int or experts < k or not isinstance(bpw, (int, float)) or not 0 < bpw <= 32:

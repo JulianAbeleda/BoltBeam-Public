@@ -94,30 +94,19 @@ func (m *Model) loadSpeed() tea.Cmd {
 
 // readSpeed reads the job and its whole log: the answer is one JSON object, longer than a tail.
 func (m Model) readSpeed() tea.Cmd {
-	id, store := m.f.speedID(), m.store
-	return func() tea.Msg {
-		job, err := store.Status(id)
-		if err != nil {
-			return speedJobMsg{id, nil, nil}
-		}
-		lines, _ := store.Tail(id, 0)
-		return speedJobMsg{id, &job, lines}
-	}
+	id := m.f.speedID()
+	return m.readJob(id, 0, func(job *jobs.Job, lines []string) tea.Msg { return speedJobMsg{id, job, lines} })
 }
 
 // startSpeed starts the job for one part on a free GPU.
 func (m Model) startSpeed(part string) tea.Cmd {
-	id, path, store, repo := m.f.speedID(), m.f.Path, m.store, m.client.Repo
+	id, path, store := m.f.speedID(), m.f.Path, m.store
 	argv := m.client.SpeedArgv(path, part)
 	return func() tea.Msg {
 		if live := gpuJobs(store); len(live) > 0 { // two measurements on one GPU would both be wrong
 			return noteMsg(live[0].ID + " is still going. Stop it or wait, then speed up.")
 		}
-		job, err := store.Start(id, repo, argv)
-		if err != nil {
-			return noteMsg("Start failed: " + err.Error())
-		}
-		return speedStartedMsg{&job}
+		return m.launchJob(id, argv, startFailed, func(job *jobs.Job) tea.Msg { return speedStartedMsg{job} })
 	}
 }
 
@@ -250,10 +239,7 @@ func speedBody(f Facts, width int) string {
 	case f.speeding():
 		p := seam.ReadProgress(s.Tail)
 		frac := p.Fraction(clock().Sub(s.at).Seconds())
-		count := ""
-		if p.Total > 0 && !p.Setup {
-			count = fmt.Sprintf("%d of %d", min(p.Done+1, p.Total), p.Total)
-		}
+		count := progressCount(p, !p.Setup)
 		barW := max(width-4-4-lipgloss.Width(count)-6, 10)
 		b.WriteString(stHeader.Render(w.Action) + "\n")
 		took := elapsed(s.Job)
@@ -261,12 +247,8 @@ func speedBody(f Facts, width int) string {
 			took += " · " + left
 		}
 		fmt.Fprintf(&b, "  %s  %3.0f%%  %s\n  %s…   %s\n", bar(frac, barW), frac*100, count, f.speedStage(), stMuted.Render(took))
-		if done := p.DoneStages(); len(done) > 0 {
-			names := make([]string, len(done))
-			for i, k := range done {
-				names[i] = stageWord(k)
-			}
-			b.WriteString(paint(stMuted, hang(glyphPass+" "+strings.Join(names, " · "), 2, width)) + "\n")
+		if line := progressDone(p, width); line != "" {
+			b.WriteString(paint(stMuted, line) + "\n")
 		}
 	case s.Result != nil:
 		r := s.Result
@@ -331,13 +313,7 @@ func (m Model) doSpeed(a action) (Model, tea.Cmd) {
 	case "speedup":
 		return m, m.openSpeedConfirm(a.arg)
 	case "speedstop":
-		id, store := m.f.speedID(), m.store
-		return m, func() tea.Msg {
-			if _, err := store.Stop(id); err != nil {
-				return noteMsg("Stop failed: " + err.Error())
-			}
-			return noteMsg(vocab.SpeedUp.UI.Stopped)
-		}
+		return m, m.stopJob(m.f.speedID(), stopFailed, noteMsg(vocab.SpeedUp.UI.Stopped))
 	case "speedcheck":
 		m.f.Speed.Checking, m.f.Speed.Verify = true, nil
 		return m, m.checkCopy()

@@ -69,6 +69,7 @@ class _Nvml:
     ok = self.lib.nvmlDeviceGetCurrentClocksEventReasons(self.handle, ctypes.byref(reasons)) == 0
     mw = self._uint("nvmlDeviceGetPowerUsage")
     return {"t": time.monotonic(), "sm_mhz": self._uint("nvmlDeviceGetClockInfo", ctypes.c_int(_CLOCK_SM)),
+            "pstate": self._uint("nvmlDeviceGetPerformanceState") if hasattr(self.lib,"nvmlDeviceGetPerformanceState") else None,
             "mem_mhz": self._uint("nvmlDeviceGetClockInfo", ctypes.c_int(_CLOCK_MEM)),
             "power_w": mw / 1000.0 if mw is not None else None,
             "temp_c": self._uint("nvmlDeviceGetTemperature", ctypes.c_int(_TEMP_GPU)),
@@ -524,6 +525,7 @@ class Telemetry:
   def __init__(self, device:int = 0, interval_s:float = INTERVAL_S, *, source=None):
     self.device, self.interval_s = device, interval_s
     self.samples: list[dict[str, Any]] = []
+    self.extra, self.extra_why = dict, None  # a caller's own reading taken with each sample (session-ab: the drive's counters); why it stopped
     self.reason: str | None = None
     self._source, self._stop, self._thread, self._limit, self._total = source, threading.Event(), None, None, None
 
@@ -543,9 +545,16 @@ class Telemetry:
     getattr(self._nvml, "start", lambda: None)()  # a source's own witness for the block (AppleState's Powermetrics)
     return self
 
+  def _read_extra(self) -> dict[str, Any]:
+    try:
+      return self.extra()
+    except Exception as exc:  # noqa: BLE001  the caller's reading ends here, once, with its reason; the GPU's goes on
+      self.extra, self.extra_why = dict, str(exc)
+      return {}
+
   def _loop(self) -> None:
     while not self._stop.is_set():
-      self.samples.append(self._nvml.sample())
+      self.samples.append({**self._nvml.sample(), **self._read_extra()})
       self._stop.wait(self.interval_s)
 
   def __exit__(self, *exc) -> None:

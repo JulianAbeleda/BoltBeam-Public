@@ -158,6 +158,17 @@ CLOCK_MONOTONIC); a turn without it is named as left out.
   rows to the idle time) is bookkeeping: it holds by construction.
 - **Reported, not dropped.** Rows the build could not time (`missing`), timed rows that never fired, turns left out
   (no `span_ns`) and turns skipped (no `start` call) are lines of the output.
+- **The prompt window, per ubatch.** A release row with `prompt.scope` (the label called once a ubatch; llama.cpp
+  `qwen4-prompt-1218`: `process_ubatch`) also folds each turn's prompt: from its first scope call to the start of its
+  first `start` call (the decode's start), the same exclusive-time fold. Printed per turn: the window = ubatches x ms a
+  ubatch, then each function's ms a ubatch, calls a ubatch and seconds a turn, ranked; the request-to-first-ubatch time
+  stays outside. Two checks: the rows and `unattributed` sum to the window to the ns, and the ubatches are at least
+  ceil(prompt tokens / ubatch) (both read from the record: session-ab writes the turn's `prompt_n` and the arm's
+  `ubatch`; without them the check is unknown, with its test). These are wall times on the host thread: a device wait
+  is its function's own time (the row's `device_wait` labels are listed beside), not the part in GPU-idle gaps. A row
+  without `prompt.scope` prints the prompt rows as unknown, with the test. `boltbeam host-timer BUILD --release R
+  --candidates REGEX` lists the build's functions a new row's symbols are copied from (defined, and whether the timer
+  can reach them).
 - **A cut-short file is refused.** The file ends `#end records=N dropped=D`. No end line (the engine did not exit
   cleanly), dropped > 0 (a thread's buffer, `HOST_FUNCTIONS_MAX` records, filled), a count that differs from N, or a
   torn line is refused, never read as a short run.
@@ -166,9 +177,10 @@ CLOCK_MONOTONIC); a turn without it is named as left out.
   unknown or over the ceiling is labelled an estimate and printed as unqualified. The hand timer of 2026-11-14 (the
   same hot path) measured +0.61% on the session step against five runs without it (their spread 1.69%); this timer:
   unknown until the paired run.
-- **Launch (dev apparatus, `tools/host_functions/`).** `build.resolve(row, build.libraries(binary))` names what the
+- **Launch (dev apparatus, `tools/host_functions/`; `boltbeam session-ab --host-functions RELEASE` runs it per arm and
+  writes this record, `boltbeam host-timer` the resolve and build alone; docs/session-ab.md).** `build.resolve(row, build.libraries(binary))` names what the
   build cannot time (a symbol it does not define, or that no library reaches through a dynamic symbol: a call across
-  libraries or a virtual table; a row's `off`) and refuses when a `scope` or `start` function is missing.
+  libraries or a virtual table; a row's `off`) and refuses when a `scope`, `start` or `prompt.scope` function is missing.
   `build.build(wrap)` compiles `timer.c` (Linux x86-64; a C compiler; in the user's cache, atomically, keyed by rows,
   source, compiler and flags). `build.launch_env(so, out)` puts it first in `LD_PRELOAD`, keeping a tracer's preload
   behind it; under nsys, launch a wrapper that prepends the timer to the `LD_PRELOAD` nsys set. `LD_PRELOAD` reaches

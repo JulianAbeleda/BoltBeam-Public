@@ -86,9 +86,11 @@ func count(v *int) string {
 	return fmt.Sprintf("%d", *v)
 }
 
-func deref(s *string) string {
+func deref(s *string) string { return orText(s, "-") }
+
+func orText(s *string, fallback string) string {
 	if s == nil {
-		return "-"
+		return fallback
 	}
 	return *s
 }

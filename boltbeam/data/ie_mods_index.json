@@ -7,60 +7,6 @@
  "versions": [
   {
    "engine": "llama.cpp",
-   "version": "1.0.0",
-   "base": {
-    "kind": "git_commit",
-    "commit": "b1b770d90d94cad9e9ea5b993bdbc383a522fb28",
-    "tag": "b12359",
-    "release": "v1.0.0"
-   },
-   "applier": "git_apply",
-   "verified": {
-    "state": "tree",
-    "why": "mask-indexer: 01-08 + parked fattn-compact-par + the archived kv-host-old code (its switch unset in every kept measurement); ext-kernel-hook: 01-06 + 09 + the archived kv-host-old code (cut before 07 and 08); prefill-expert-inplace: 01-08 + 10 + parked fattn-compact-par + the archived kv-host-old code (its switch unset in every kept measurement); prefill-ckpt: 01-08 + 11 + parked fattn-compact-par + the archived kv-host-old code (its switch unset in every kept measurement); decode-topk-fused: exactly the series 01-11 + 12 on the base (copy of mods-series-verify-0111-20261115/src with 12's top-k.cu laid over it); graph-slots: the series 01-11 + 13 on the base + the archived graph-recapture code (its switch unset in the arms that measured 13 alone); ship-prefill: exactly the series 01-15 on the base (git archive b1b770d9 + git apply 01..15 in order); ship-residency: exactly the series 01-18 on the base (git archive b1b770d9 + git apply 01..18 in order, patch-shas.txt); region-fusion: 01-13 + 19 on the base (the 0.3.26 source tree ncmoe-few-20261116 + this patch); graph-cap: exactly the series 01-20 on the base; sparse-split: the series 01-22 on the base (kv100 = 01-21, plus 22)",
-    "entries": [
-     {
-      "id": "mods-series-verify",
-      "date": "2026-11-15",
-      "tree": "boltbeam-runs/mods-series-verify-20261115/src",
-      "contains": "exactly the series 01-09 on the base (git archive b1b770d9 + git apply 01..09 in order); no parked patch, no archived kv-host-old code",
-      "build": "same CMake cache as mask-indexer-20261115/build (CUDA, CMAKE_CUDA_ARCHITECTURES=120, Release, LLAMA_CURL/UI/MTMD off, GGML_NATIVE on; caches equal but for one entry's type tag); target llama-server; llama-server sha256 bd6bad7f7387, libggml-cuda 5e0c078f5397",
-      "runs": "boltbeam-runs/mods-series-verify-20261115 (arm.sh, q.sh, q2.sh, cmp.py; rres-V1/N1/K1.json; ref-L1/L2/L3.json = byte copies of the measured llama arms of the paired 128k set run 2026-11-15 09:36-10:03 on the mask-indexer binary, llama-server sha256 b71f933c234c)",
-      "results": [
-       {
-        "compare": "series build, switches 01-08 on, 09 off (V1) vs the measured llama arm ref-L1 (mask-indexer-20261115 build, 01-08 + parked compaction on)",
-        "setup": "59-turn session to 128k, X16 flags (-c 131072, q8_0 KV, -ncmoe 16 -ub 128 --moe-cache-mib 6400, draft-mtp n-max 3, -ctkd/-ctvd q8_0), temp 0, same driver sess.py, session md5 ed626fce, lengths md5 f67a588e",
-        "numbers": "text sha, n, draft_n, accepted identical on 59/59 turns (ref-L1 = ref-L2 = ref-L3 on 59/59 as well)"
-       },
-       {
-        "compare": "series build, all switches unset (N1) vs the stock pin build (boltbeam-engines/llama.cpp/1.0.0/build, llama-server 53e6fe69f87b) (K1)",
-        "setup": "first 15 turns, same flags but -c 40960: at -c 131072 both stock and all-off fail to load (cudaMalloc OOM on the draft KV; the X16 setup fits only with 03/04's VRAM savings)",
-        "numbers": "text sha, n, draft_n, accepted identical on 15/15 turns"
-       }
-      ],
-      "side_number": "V1 decode 206.6 tok/s session (single run, 450 W, M); the measured arms L1-L3 were 208.0-208.4 with the parked compaction on"
-     },
-     {
-      "id": "mods-series-verify-0111",
-      "date": "2026-11-15",
-      "tree": "boltbeam-runs/mods-series-verify-0111-20261115/src",
-      "contains": "exactly the series 01-11 on the base (git archive b1b770d9 + git apply 01..11 in order, patch-shas.txt); no parked patch, no archived kv-host-old code, no other prefill follow-up code (strings of the built libraries hold none of their switches)",
-      "build": "same configure as mods-series-verify-20261115/build.sh (CUDA, CMAKE_CUDA_ARCHITECTURES=120, Release, LLAMA_CURL/UI/MTMD off, GGML_NATIVE on); target llama-server; llama-server sha256 3405d4dae198, libggml-cuda 4d92ce744a36, libllama 237a32119b14, libllama-common a10646baea0b",
-      "runs": "boltbeam-runs/mods-series-verify-0111-20261115 (arm.sh, cmp.py, rres-V1.json, srv-V1.log, q.log); references = the measured arms of prefill-combined-20261115 (rres-N1/N2 timed, rres-LB -lv 5), built from a tree with 01-08 + 10 + 11 + parked compaction + archived kv-host-old code and the unset cold-fill follow-up",
-      "results": [
-       {
-        "compare": "series build, switches 01-08 + 10 + 11 on, 09 off (V1) vs the measured combined arms N1, N2 and LB (parked compaction on there)",
-        "setup": "59-turn session to 128k (-c 131072, q8_0 KV, -ncmoe 16 -ub 512 -b 2048 --moe-cache-mib 6400, draft-mtp n-max 3, -ctkd/-ctvd q8_0), temp 0, same driver sess.py and session as the references",
-        "numbers": "text sha, n, draft_n, accepted identical on 59/59 turns against each of N1, N2 and LB; pool reserved 33 buffers of 112.584 MiB in 1,832 ms at the first checkpoint"
-       }
-      ],
-      "side_number": "V1 decode 204.3 tok/s session (single untimed run, 450 W, M); the measured combined arms were 205.4 mean"
-     }
-    ]
-   }
-  },
-  {
-   "engine": "llama.cpp",
    "version": "5193ef1d",
    "base": {
     "kind": "git_commit",
@@ -194,6 +140,21 @@
    }
   },
   {
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "base": {
+    "kind": "git_commit",
+    "commit": "d141011c25781519123be51019441cd710260cb2",
+    "tag": "b12681"
+   },
+   "applier": "git_apply",
+   "verified": {
+    "state": "tree",
+    "why": "release-vsubset-b12681: the 6 modules on b12681 with the k-pool indexer rows, the three launch-shape rows in kernels and draft-vocab-subset in state",
+    "entries": []
+   }
+  },
+  {
    "engine": "vllm",
    "version": "0.31.0",
    "base": {
@@ -211,1172 +172,6 @@
   }
  ],
  "mods": [
-  {
-   "id": "llama.cpp/1.0.0/kpool-incremental",
-   "engine": "llama.cpp",
-   "version": "1.0.0",
-   "name": "kpool-incremental",
-   "title": "k-pool layout updated from the edit point",
-   "state": "series",
-   "order": 1,
-   "applier": "git_apply",
-   "base": {
-    "kind": "git_commit",
-    "commit": "b1b770d90d94cad9e9ea5b993bdbc383a522fb28",
-    "tag": "b12359",
-    "release": "v1.0.0"
-   },
-   "switch": {
-    "kind": "env",
-    "name": "LLAMA_KPOOL_INCREMENTAL",
-    "on": "1"
-   },
-   "switch_null_why": null,
-   "check": "LLAMA_KPOOL_CHECK",
-   "check_needs": [],
-   "marker": "LLAMA_KPOOL_INCREMENTAL",
-   "knobs": [
-    "LLAMA_KPOOL_INCREMENTAL"
-   ],
-   "output": "identical",
-   "patch": "engines/llama.cpp/1.0.0/patches/01-kpool-incremental.patch",
-   "sha256": "ed0a5aedafa8d1805e66428b1517557ea6448cfc269824347780ab61ac8321db",
-   "lines": {
-    "added": 95,
-    "removed": 32
-   },
-   "budget": {
-    "added": 100,
-    "removed": 32
-   },
-   "files": [
-    "src/llama-memory-hybrid-idx.cpp"
-   ],
-   "depends_on": {
-    "apply": [],
-    "run": []
-   },
-   "rule_exceptions": [],
-   "module": null
-  },
-  {
-   "id": "llama.cpp/1.0.0/sparse-direct",
-   "engine": "llama.cpp",
-   "version": "1.0.0",
-   "name": "sparse-direct",
-   "title": "sparse attention reads q8_0 K/V rows by index",
-   "state": "series",
-   "order": 2,
-   "applier": "git_apply",
-   "base": {
-    "kind": "git_commit",
-    "commit": "b1b770d90d94cad9e9ea5b993bdbc383a522fb28",
-    "tag": "b12359",
-    "release": "v1.0.0"
-   },
-   "switch": {
-    "kind": "env",
-    "name": "LLAMA_SPARSE_DIRECT",
-    "on": "1"
-   },
-   "switch_null_why": null,
-   "check": "LLAMA_SPARSE_DIRECT_CHECK",
-   "check_needs": [
-    "GGML_CUDA_DISABLE_GRAPHS"
-   ],
-   "marker": "LLAMA_SPARSE_DIRECT",
-   "knobs": [
-    "LLAMA_SPARSE_DIRECT"
-   ],
-   "output": "identical",
-   "patch": "engines/llama.cpp/1.0.0/patches/02-sparse-direct.patch",
-   "sha256": "89d9d3217b600f535ee99e6b7cae24673a72c61c20add765a67655f15bfc2f6c",
-   "lines": {
-    "added": 103,
-    "removed": 4
-   },
-   "budget": {
-    "added": 110,
-    "removed": 4
-   },
-   "files": [
-    "ggml/src/ggml-cuda/fattn-common.cuh",
-    "ggml/src/ggml-cuda/fattn-mma-f16.cuh",
-    "ggml/src/ggml-cuda/fattn.cu"
-   ],
-   "depends_on": {
-    "apply": [],
-    "run": []
-   },
-   "rule_exceptions": [],
-   "module": null
-  },
-  {
-   "id": "llama.cpp/1.0.0/idx-pooled",
-   "engine": "llama.cpp",
-   "version": "1.0.0",
-   "name": "idx-pooled",
-   "title": "indexer cache keeps pooled keys only",
-   "state": "series",
-   "order": 3,
-   "applier": "git_apply",
-   "base": {
-    "kind": "git_commit",
-    "commit": "b1b770d90d94cad9e9ea5b993bdbc383a522fb28",
-    "tag": "b12359",
-    "release": "v1.0.0"
-   },
-   "switch": {
-    "kind": "env",
-    "name": "LLAMA_IDX_POOLED",
-    "on": "1"
-   },
-   "switch_null_why": null,
-   "check": "LLAMA_IDX_POOLED_CHECK",
-   "check_needs": [],
-   "marker": "LLAMA_IDX_POOLED",
-   "knobs": [
-    "LLAMA_IDX_POOLED"
-   ],
-   "output": "identical",
-   "patch": "engines/llama.cpp/1.0.0/patches/03-idx-pooled.patch",
-   "sha256": "2a8886c2d92f6132ac0ddbace11facdfae424bc26936dcff9e9a6f7185c309dc",
-   "lines": {
-    "added": 299,
-    "removed": 19
-   },
-   "budget": {
-    "added": 320,
-    "removed": 19
-   },
-   "files": [
-    "src/llama-memory-hybrid-idx.cpp",
-    "src/llama-memory-hybrid-idx.h",
-    "src/llama-model.cpp",
-    "src/models/qwen4exp.cpp"
-   ],
-   "depends_on": {
-    "apply": [],
-    "run": []
-   },
-   "rule_exceptions": [],
-   "module": null
-  },
-  {
-   "id": "llama.cpp/1.0.0/mtp-share-head",
-   "engine": "llama.cpp",
-   "version": "1.0.0",
-   "name": "mtp-share-head",
-   "title": "draft head reads the target's output projection",
-   "state": "series",
-   "order": 4,
-   "applier": "git_apply",
-   "base": {
-    "kind": "git_commit",
-    "commit": "b1b770d90d94cad9e9ea5b993bdbc383a522fb28",
-    "tag": "b12359",
-    "release": "v1.0.0"
-   },
-   "switch": {
-    "kind": "env",
-    "name": "LLAMA_MTP_SHARE_HEAD",
-    "on": "1"
-   },
-   "switch_null_why": null,
-   "check": null,
-   "check_needs": [],
-   "marker": "LLAMA_MTP_SHARE_HEAD",
-   "knobs": [
-    "LLAMA_MTP_SHARE_HEAD"
-   ],
-   "output": "quality-gated",
-   "patch": "engines/llama.cpp/1.0.0/patches/04-mtp-share-head.patch",
-   "sha256": "d7ccb254a85427076e3883dba368c90c82f66b9f314d8d0f5cef69a6c9e3c75c",
-   "lines": {
-    "added": 45,
-    "removed": 4
-   },
-   "budget": {
-    "added": 50,
-    "removed": 4
-   },
-   "files": [
-    "src/llama-context.cpp",
-    "src/llama-cparams.h",
-    "src/models/qwen4exp.cpp"
-   ],
-   "depends_on": {
-    "apply": [],
-    "run": []
-   },
-   "rule_exceptions": [
-    "check"
-   ],
-   "module": null
-  },
-  {
-   "id": "llama.cpp/1.0.0/kpool-input-device",
-   "engine": "llama.cpp",
-   "version": "1.0.0",
-   "name": "kpool-input-device",
-   "title": "k-pool inputs live on the device",
-   "state": "series",
-   "order": 5,
-   "applier": "git_apply",
-   "base": {
-    "kind": "git_commit",
-    "commit": "b1b770d90d94cad9e9ea5b993bdbc383a522fb28",
-    "tag": "b12359",
-    "release": "v1.0.0"
-   },
-   "switch": {
-    "kind": "env",
-    "name": "LLAMA_KPOOL_INPUT_DEVICE",
-    "on": "1"
-   },
-   "switch_null_why": null,
-   "check": "LLAMA_KPOOL_INPUT_CHECK",
-   "check_needs": [],
-   "marker": "LLAMA_KPOOL_INPUT_DEVICE",
-   "knobs": [
-    "LLAMA_KPOOL_INPUT_DEVICE"
-   ],
-   "output": "identical",
-   "patch": "engines/llama.cpp/1.0.0/patches/05-kpool-input-device.patch",
-   "sha256": "4370741a5aefe334d62f8692a4aac964fc28a14ec6374e133a02a37f518984a0",
-   "lines": {
-    "added": 359,
-    "removed": 45
-   },
-   "budget": {
-    "added": 380,
-    "removed": 45
-   },
-   "files": [
-    "src/llama-memory-hybrid-idx.cpp",
-    "src/llama-memory-hybrid-idx.h",
-    "src/models/qwen4exp.cpp"
-   ],
-   "depends_on": {
-    "apply": [
-     "kpool-incremental",
-     "idx-pooled"
-    ],
-    "run": []
-   },
-   "rule_exceptions": [],
-   "module": null
-  },
-  {
-   "id": "llama.cpp/1.0.0/seq-rm-indexed",
-   "engine": "llama.cpp",
-   "version": "1.0.0",
-   "name": "seq-rm-indexed",
-   "title": "seq_rm walks an index, not the cache",
-   "state": "series",
-   "order": 6,
-   "applier": "git_apply",
-   "base": {
-    "kind": "git_commit",
-    "commit": "b1b770d90d94cad9e9ea5b993bdbc383a522fb28",
-    "tag": "b12359",
-    "release": "v1.0.0"
-   },
-   "switch": {
-    "kind": "env",
-    "name": "LLAMA_SEQ_RM_INDEXED",
-    "on": "1"
-   },
-   "switch_null_why": null,
-   "check": "LLAMA_SEQ_RM_CHECK",
-   "check_needs": [],
-   "marker": "LLAMA_SEQ_RM_INDEXED",
-   "knobs": [
-    "LLAMA_SEQ_RM_INDEXED"
-   ],
-   "output": "identical",
-   "patch": "engines/llama.cpp/1.0.0/patches/06-seq-rm-indexed.patch",
-   "sha256": "b345f6c67c3bfcc2e5a102cbe0f57dfbe7c53154f37df290d9b44ee9ca7bd1e7",
-   "lines": {
-    "added": 82,
-    "removed": 1
-   },
-   "budget": {
-    "added": 90,
-    "removed": 1
-   },
-   "files": [
-    "src/llama-kv-cache.cpp"
-   ],
-   "depends_on": {
-    "apply": [],
-    "run": []
-   },
-   "rule_exceptions": [],
-   "module": null
-  },
-  {
-   "id": "llama.cpp/1.0.0/fattn-vec-skip",
-   "engine": "llama.cpp",
-   "version": "1.0.0",
-   "name": "fattn-vec-skip",
-   "title": "vector attention kernel skips masked rows",
-   "state": "series",
-   "order": 7,
-   "applier": "git_apply",
-   "base": {
-    "kind": "git_commit",
-    "commit": "b1b770d90d94cad9e9ea5b993bdbc383a522fb28",
-    "tag": "b12359",
-    "release": "v1.0.0"
-   },
-   "switch": {
-    "kind": "env",
-    "name": "LLAMA_FATTN_VEC_SKIP",
-    "on": "1"
-   },
-   "switch_null_why": null,
-   "check": "LLAMA_FATTN_VEC_SKIP_CHECK",
-   "check_needs": [
-    "GGML_CUDA_DISABLE_GRAPHS"
-   ],
-   "marker": "LLAMA_FATTN_VEC_SKIP",
-   "knobs": [
-    "LLAMA_FATTN_VEC_SKIP"
-   ],
-   "output": "identical",
-   "patch": "engines/llama.cpp/1.0.0/patches/07-fattn-vec-skip.patch",
-   "sha256": "8f3d2560904f4f4d89a6beb74e3c3e0e319a76db31e8beb662f50036075607d2",
-   "lines": {
-    "added": 102,
-    "removed": 10
-   },
-   "budget": {
-    "added": 110,
-    "removed": 10
-   },
-   "files": [
-    "ggml/src/ggml-cuda/fattn-common.cuh",
-    "ggml/src/ggml-cuda/fattn-vec.cuh",
-    "ggml/src/ggml-cuda/fattn.cu"
-   ],
-   "depends_on": {
-    "apply": [
-     "sparse-direct"
-    ],
-    "run": []
-   },
-   "rule_exceptions": [],
-   "module": null
-  },
-  {
-   "id": "llama.cpp/1.0.0/idx-inplace",
-   "engine": "llama.cpp",
-   "version": "1.0.0",
-   "name": "idx-inplace",
-   "title": "indexer scores pooled q8_0 keys in place",
-   "state": "series",
-   "order": 8,
-   "applier": "git_apply",
-   "base": {
-    "kind": "git_commit",
-    "commit": "b1b770d90d94cad9e9ea5b993bdbc383a522fb28",
-    "tag": "b12359",
-    "release": "v1.0.0"
-   },
-   "switch": {
-    "kind": "env",
-    "name": "LLAMA_IDX_INPLACE",
-    "on": "1"
-   },
-   "switch_null_why": null,
-   "check": "LLAMA_IDX_INPLACE_CHECK",
-   "check_needs": [
-    "GGML_CUDA_DISABLE_GRAPHS"
-   ],
-   "marker": "LLAMA_IDX_INPLACE",
-   "knobs": [
-    "LLAMA_IDX_INPLACE"
-   ],
-   "output": "identical",
-   "patch": "engines/llama.cpp/1.0.0/patches/08-idx-inplace.patch",
-   "sha256": "b7fad385fecacb838ad11ec46eb62761e7e503bd40b5fd0820a5ae57e10f7413",
-   "lines": {
-    "added": 59,
-    "removed": 0
-   },
-   "budget": {
-    "added": 70,
-    "removed": 0
-   },
-   "files": [
-    "ggml/src/ggml-cuda/lightning-indexer.cu",
-    "src/llama-memory-hybrid-idx.cpp",
-    "src/llama-memory-hybrid-idx.h",
-    "src/models/qwen4exp.cpp"
-   ],
-   "depends_on": {
-    "apply": [
-     "idx-pooled"
-    ],
-    "run": [
-     "idx-pooled"
-    ]
-   },
-   "rule_exceptions": [],
-   "module": null
-  },
-  {
-   "id": "llama.cpp/1.0.0/ext-kernels",
-   "engine": "llama.cpp",
-   "version": "1.0.0",
-   "name": "ext-kernels",
-   "title": "external kernel hook",
-   "state": "series",
-   "order": 9,
-   "applier": "git_apply",
-   "base": {
-    "kind": "git_commit",
-    "commit": "b1b770d90d94cad9e9ea5b993bdbc383a522fb28",
-    "tag": "b12359",
-    "release": "v1.0.0"
-   },
-   "switch": {
-    "kind": "env",
-    "name": "GGML_CUDA_EXT_KERNELS",
-    "on": "/path/manifest.json"
-   },
-   "switch_null_why": null,
-   "check": "GGML_CUDA_EXT_KERNELS_CHECK",
-   "check_needs": [
-    "GGML_CUDA_DISABLE_GRAPHS"
-   ],
-   "marker": "GGML_CUDA_EXT_KERNELS",
-   "knobs": [
-    "GGML_CUDA_EXT_KERNELS",
-    "GGML_CUDA_PDL"
-   ],
-   "output": "identical",
-   "patch": "engines/llama.cpp/1.0.0/patches/09-ext-kernels.patch",
-   "sha256": "22e6d259ed995ac87dcd15933ccf0348a93d678183ac33a7a0cfdfd8e47c4ed7",
-   "lines": {
-    "added": 292,
-    "removed": 0
-   },
-   "budget": {
-    "added": 310,
-    "removed": 0
-   },
-   "files": [
-    "ggml/src/ggml-cuda/CMakeLists.txt",
-    "ggml/src/ggml-cuda/ext-kernels.cpp",
-    "ggml/src/ggml-cuda/ggml-cuda.cu"
-   ],
-   "depends_on": {
-    "apply": [],
-    "run": []
-   },
-   "rule_exceptions": [],
-   "module": null
-  },
-  {
-   "id": "llama.cpp/1.0.0/moe-inplace",
-   "engine": "llama.cpp",
-   "version": "1.0.0",
-   "name": "moe-inplace",
-   "title": "prefill reads cached experts in place",
-   "state": "series",
-   "order": 10,
-   "applier": "git_apply",
-   "base": {
-    "kind": "git_commit",
-    "commit": "b1b770d90d94cad9e9ea5b993bdbc383a522fb28",
-    "tag": "b12359",
-    "release": "v1.0.0"
-   },
-   "switch": {
-    "kind": "env",
-    "name": "LLAMA_MOE_INPLACE",
-    "on": "1"
-   },
-   "switch_null_why": null,
-   "check": "LLAMA_MOE_INPLACE_CHECK",
-   "check_needs": [
-    "GGML_CUDA_DISABLE_GRAPHS"
-   ],
-   "marker": "LLAMA_MOE_INPLACE",
-   "knobs": [
-    "LLAMA_MOE_INPLACE"
-   ],
-   "output": "identical",
-   "patch": "engines/llama.cpp/1.0.0/patches/10-moe-inplace.patch",
-   "sha256": "aee3d494625201bb3dc3b66ccdfcdd3ec975a7816b238f5b7595eaa8d267ff15",
-   "lines": {
-    "added": 147,
-    "removed": 15
-   },
-   "budget": {
-    "added": 160,
-    "removed": 15
-   },
-   "files": [
-    "ggml/src/ggml-cuda/common.cuh",
-    "ggml/src/ggml-cuda/ggml-cuda.cu",
-    "ggml/src/ggml-cuda/mmq.cu",
-    "ggml/src/ggml-cuda/mmq.cuh",
-    "src/llama-context.cpp",
-    "src/llama-context.h",
-    "src/llama-moe-cache.cpp",
-    "src/llama-moe-cache.h"
-   ],
-   "depends_on": {
-    "apply": [],
-    "run": []
-   },
-   "rule_exceptions": [],
-   "module": null
-  },
-  {
-   "id": "llama.cpp/1.0.0/ckpt-pinned",
-   "engine": "llama.cpp",
-   "version": "1.0.0",
-   "name": "ckpt-pinned",
-   "title": "context checkpoints in a pinned pool",
-   "state": "series",
-   "order": 11,
-   "applier": "git_apply",
-   "base": {
-    "kind": "git_commit",
-    "commit": "b1b770d90d94cad9e9ea5b993bdbc383a522fb28",
-    "tag": "b12359",
-    "release": "v1.0.0"
-   },
-   "switch": {
-    "kind": "env",
-    "name": "LLAMA_CKPT_PINNED",
-    "on": "1"
-   },
-   "switch_null_why": null,
-   "check": "LLAMA_CKPT_PINNED_CHECK",
-   "check_needs": [],
-   "marker": "LLAMA_CKPT_PINNED",
-   "knobs": [
-    "LLAMA_CKPT_PINNED"
-   ],
-   "output": "identical",
-   "patch": "engines/llama.cpp/1.0.0/patches/11-ckpt-pinned.patch",
-   "sha256": "8bd1e75ea28508b70d0aecbbfce6b9a912f11b14155373407ebf02c3ef5e4e70",
-   "lines": {
-    "added": 184,
-    "removed": 0
-   },
-   "budget": {
-    "added": 200,
-    "removed": 0
-   },
-   "files": [
-    "common/common.cpp",
-    "common/common.h",
-    "tools/server/server-context.cpp"
-   ],
-   "depends_on": {
-    "apply": [],
-    "run": []
-   },
-   "rule_exceptions": [],
-   "module": null
-  },
-  {
-   "id": "llama.cpp/1.0.0/topk-fused",
-   "engine": "llama.cpp",
-   "version": "1.0.0",
-   "name": "topk-fused",
-   "title": "radix top-k of a few rows in one launch",
-   "state": "series",
-   "order": 12,
-   "applier": "git_apply",
-   "base": {
-    "kind": "git_commit",
-    "commit": "b1b770d90d94cad9e9ea5b993bdbc383a522fb28",
-    "tag": "b12359",
-    "release": "v1.0.0"
-   },
-   "switch": {
-    "kind": "env",
-    "name": "LLAMA_TOPK_FUSED",
-    "on": "1"
-   },
-   "switch_null_why": null,
-   "check": "LLAMA_TOPK_FUSED_CHECK",
-   "check_needs": [
-    "GGML_CUDA_DISABLE_GRAPHS"
-   ],
-   "marker": "LLAMA_TOPK_FUSED",
-   "knobs": [
-    "LLAMA_TOPK_FUSED",
-    "GGML_CUDA_PDL"
-   ],
-   "output": "identical",
-   "patch": "engines/llama.cpp/1.0.0/patches/12-topk-fused.patch",
-   "sha256": "7180edee9d81bb42815c0e596dfceee057299ef6636e657a302b183c30d54563",
-   "lines": {
-    "added": 314,
-    "removed": 1
-   },
-   "budget": {
-    "added": 330,
-    "removed": 1
-   },
-   "files": [
-    "ggml/src/ggml-cuda/top-k.cu"
-   ],
-   "depends_on": {
-    "apply": [],
-    "run": []
-   },
-   "rule_exceptions": [],
-   "module": null
-  },
-  {
-   "id": "llama.cpp/1.0.0/graph-slots",
-   "engine": "llama.cpp",
-   "version": "1.0.0",
-   "name": "graph-slots",
-   "title": "draft context keeps a graph per small ubatch size",
-   "state": "series",
-   "order": 13,
-   "applier": "git_apply",
-   "base": {
-    "kind": "git_commit",
-    "commit": "b1b770d90d94cad9e9ea5b993bdbc383a522fb28",
-    "tag": "b12359",
-    "release": "v1.0.0"
-   },
-   "switch": {
-    "kind": "env",
-    "name": "LLAMA_GRAPH_SLOTS",
-    "on": "1"
-   },
-   "switch_null_why": null,
-   "check": null,
-   "check_needs": [],
-   "marker": "LLAMA_GRAPH_SLOTS",
-   "knobs": [
-    "LLAMA_GRAPH_SLOTS",
-    "GGML_CUDA_GRAPH_OPT"
-   ],
-   "output": "identical",
-   "patch": "engines/llama.cpp/1.0.0/patches/13-graph-slots.patch",
-   "sha256": "d67bba104ba83d0ba7dc7b18050bd25d27239309d0662a025dc106873799c802",
-   "lines": {
-    "added": 102,
-    "removed": 0
-   },
-   "budget": {
-    "added": 110,
-    "removed": 0
-   },
-   "files": [
-    "src/llama-context.cpp",
-    "src/llama-context.h"
-   ],
-   "depends_on": {
-    "apply": [],
-    "run": []
-   },
-   "rule_exceptions": [
-    "check"
-   ],
-   "module": null
-  },
-  {
-   "id": "llama.cpp/1.0.0/tokenize-incr",
-   "engine": "llama.cpp",
-   "version": "1.0.0",
-   "name": "tokenize-incr",
-   "title": "server tokenizes only the prompt's new part",
-   "state": "series",
-   "order": 14,
-   "applier": "git_apply",
-   "base": {
-    "kind": "git_commit",
-    "commit": "b1b770d90d94cad9e9ea5b993bdbc383a522fb28",
-    "tag": "b12359",
-    "release": "v1.0.0"
-   },
-   "switch": {
-    "kind": "env",
-    "name": "LLAMA_TOKENIZE_INCR",
-    "on": "1"
-   },
-   "switch_null_why": null,
-   "check": "LLAMA_TOKENIZE_INCR_CHECK",
-   "check_needs": [
-    "LLAMA_TOKENIZE_INCR"
-   ],
-   "marker": "LLAMA_TOKENIZE_INCR",
-   "knobs": [
-    "LLAMA_TOKENIZE_INCR"
-   ],
-   "output": "identical",
-   "patch": "engines/llama.cpp/1.0.0/patches/14-tokenize-incr.patch",
-   "sha256": "e6194bf71a08513051a233350f18a298d215b1c96a4d238b6fa7b81a73494abe",
-   "lines": {
-    "added": 109,
-    "removed": 1
-   },
-   "budget": {
-    "added": 120,
-    "removed": 1
-   },
-   "files": [
-    "tools/server/server-common.cpp"
-   ],
-   "depends_on": {
-    "apply": [],
-    "run": []
-   },
-   "rule_exceptions": [],
-   "module": null
-  },
-  {
-   "id": "llama.cpp/1.0.0/ple-prefetch",
-   "engine": "llama.cpp",
-   "version": "1.0.0",
-   "name": "ple-prefetch",
-   "title": "per-layer embedding rows read ahead on a thread",
-   "state": "series",
-   "order": 15,
-   "applier": "git_apply",
-   "base": {
-    "kind": "git_commit",
-    "commit": "b1b770d90d94cad9e9ea5b993bdbc383a522fb28",
-    "tag": "b12359",
-    "release": "v1.0.0"
-   },
-   "switch": {
-    "kind": "env",
-    "name": "LLAMA_PLE_PREFETCH_TURN",
-    "on": "1"
-   },
-   "switch_null_why": null,
-   "check": null,
-   "check_needs": [],
-   "marker": "LLAMA_PLE_PREFETCH_TURN",
-   "knobs": [
-    "LLAMA_PLE_PREFETCH_TURN"
-   ],
-   "output": "identical",
-   "patch": "engines/llama.cpp/1.0.0/patches/15-ple-prefetch.patch",
-   "sha256": "cfca6c738c7f2509311d7680b4a0f39a3035a8c1162fb7703d7a134c90680aea",
-   "lines": {
-    "added": 115,
-    "removed": 0
-   },
-   "budget": {
-    "added": 130,
-    "removed": 0
-   },
-   "files": [
-    "include/llama.h",
-    "src/llama-mmap.cpp",
-    "src/llama-mmap.h",
-    "src/llama-model.cpp",
-    "src/llama-model.h",
-    "src/models/models.h",
-    "src/models/qwen4exp.cpp",
-    "tools/server/server-context.cpp"
-   ],
-   "depends_on": {
-    "apply": [],
-    "run": []
-   },
-   "rule_exceptions": [
-    "check"
-   ],
-   "module": null
-  },
-  {
-   "id": "llama.cpp/1.0.0/rs-one-copy",
-   "engine": "llama.cpp",
-   "version": "1.0.0",
-   "name": "rs-one-copy",
-   "title": "one recurrent state plane; accepted draft tokens replayed in the next graph",
-   "state": "series",
-   "order": 16,
-   "applier": "git_apply",
-   "base": {
-    "kind": "git_commit",
-    "commit": "b1b770d90d94cad9e9ea5b993bdbc383a522fb28",
-    "tag": "b12359",
-    "release": "v1.0.0"
-   },
-   "switch": {
-    "kind": "env",
-    "name": "LLAMA_RS_ONE_COPY",
-    "on": "1"
-   },
-   "switch_null_why": null,
-   "check": "LLAMA_RS_ONE_COPY_CHECK",
-   "check_needs": [
-    "LLAMA_RS_ONE_COPY"
-   ],
-   "marker": "LLAMA_RS_ONE_COPY",
-   "knobs": [
-    "LLAMA_RS_ONE_COPY",
-    "GGML_CUDA_GRAPH_OPT"
-   ],
-   "output": "quality-gated",
-   "patch": "engines/llama.cpp/1.0.0/patches/16-rs-one-copy.patch",
-   "sha256": "48bfa2e938421604a59cee2f40949bd09493044a375ffe85ba24fe2e382c127e",
-   "lines": {
-    "added": 549,
-    "removed": 6
-   },
-   "budget": {
-    "added": 580,
-    "removed": 6
-   },
-   "files": [
-    "src/llama-context.cpp",
-    "src/llama-graph.cpp",
-    "src/llama-graph.h",
-    "src/llama-memory-recurrent.cpp",
-    "src/llama-memory-recurrent.h",
-    "src/llama-model.h",
-    "src/models/delta-net-base.cpp",
-    "src/models/models.h",
-    "src/models/qwen4exp.cpp"
-   ],
-   "depends_on": {
-    "apply": [
-     "ple-prefetch"
-    ],
-    "run": []
-   },
-   "rule_exceptions": [],
-   "module": null
-  },
-  {
-   "id": "llama.cpp/1.0.0/cublas-shared",
-   "engine": "llama.cpp",
-   "version": "1.0.0",
-   "name": "cublas-shared",
-   "title": "one cuBLAS handle and workspace per device for every context",
-   "state": "series",
-   "order": 17,
-   "applier": "git_apply",
-   "base": {
-    "kind": "git_commit",
-    "commit": "b1b770d90d94cad9e9ea5b993bdbc383a522fb28",
-    "tag": "b12359",
-    "release": "v1.0.0"
-   },
-   "switch": {
-    "kind": "env",
-    "name": "LLAMA_CUBLAS_SHARED",
-    "on": "1"
-   },
-   "switch_null_why": null,
-   "check": null,
-   "check_needs": [],
-   "marker": "LLAMA_CUBLAS_SHARED",
-   "knobs": [
-    "LLAMA_CUBLAS_SHARED"
-   ],
-   "output": "identical",
-   "patch": "engines/llama.cpp/1.0.0/patches/17-cublas-shared.patch",
-   "sha256": "02dd49f2f6e276ea4470f4c18bba3c0748e6cdbe613253a7f2dbc9bf82eb9bb1",
-   "lines": {
-    "added": 29,
-    "removed": 0
-   },
-   "budget": {
-    "added": 40,
-    "removed": 0
-   },
-   "files": [
-    "ggml/src/ggml-cuda/common.cuh"
-   ],
-   "depends_on": {
-    "apply": [],
-    "run": []
-   },
-   "rule_exceptions": [
-    "check"
-   ],
-   "module": null
-  },
-  {
-   "id": "llama.cpp/1.0.0/draft-route-count",
-   "engine": "llama.cpp",
-   "version": "1.0.0",
-   "name": "draft-route-count",
-   "title": "diagnostic: count the experts the draft's router picks",
-   "state": "series",
-   "order": 18,
-   "applier": "git_apply",
-   "base": {
-    "kind": "git_commit",
-    "commit": "b1b770d90d94cad9e9ea5b993bdbc383a522fb28",
-    "tag": "b12359",
-    "release": "v1.0.0"
-   },
-   "switch": {
-    "kind": "env",
-    "name": "LLAMA_DRAFT_ROUTE_COUNT",
-    "on": "a file path"
-   },
-   "switch_null_why": null,
-   "check": null,
-   "check_needs": [],
-   "marker": "LLAMA_DRAFT_ROUTE_COUNT",
-   "knobs": [
-    "LLAMA_DRAFT_ROUTE_COUNT"
-   ],
-   "output": "identical",
-   "patch": "engines/llama.cpp/1.0.0/patches/18-draft-route-count.patch",
-   "sha256": "26c79323991019dd5bb493cabfcec88dee16753ae0b526a4924f766a0eb0db6d",
-   "lines": {
-    "added": 56,
-    "removed": 0
-   },
-   "budget": {
-    "added": 60,
-    "removed": 0
-   },
-   "files": [
-    "common/speculative.cpp"
-   ],
-   "depends_on": {
-    "apply": [],
-    "run": []
-   },
-   "rule_exceptions": [
-    "check"
-   ],
-   "module": null
-  },
-  {
-   "id": "llama.cpp/1.0.0/ext-kernels-window",
-   "engine": "llama.cpp",
-   "version": "1.0.0",
-   "name": "ext-kernels-window",
-   "title": "kernel hook takes a window of nodes: one generated kernel for a region",
-   "state": "series",
-   "order": 19,
-   "applier": "git_apply",
-   "base": {
-    "kind": "git_commit",
-    "commit": "b1b770d90d94cad9e9ea5b993bdbc383a522fb28",
-    "tag": "b12359",
-    "release": "v1.0.0"
-   },
-   "switch": null,
-   "switch_null_why": "extends ext-kernels (09): engaged by the same GGML_CUDA_EXT_KERNELS when its manifest is a boltbeam.kernel_manifest.v2 with multi-node entries; unset = stock, a v1 manifest = 09's behaviour",
-   "check": null,
-   "check_needs": [],
-   "marker": "GGML_CUDA_EXT_KERNELS_DUMP",
-   "knobs": [
-    "GGML_CUDA_EXT_KERNELS_DUMP",
-    "GGML_CUDA_PDL"
-   ],
-   "output": "identical",
-   "patch": "engines/llama.cpp/1.0.0/patches/19-ext-kernels-window.patch",
-   "sha256": "fe9ba38d253d074537e33880001bed84699195ce4b59a6b745bfa787edd9fb33",
-   "lines": {
-    "added": 271,
-    "removed": 63
-   },
-   "budget": {
-    "added": 290,
-    "removed": 63
-   },
-   "files": [
-    "ggml/src/ggml-cuda/ext-kernels.cpp",
-    "ggml/src/ggml-cuda/ggml-cuda.cu"
-   ],
-   "depends_on": {
-    "apply": [
-     "ext-kernels"
-    ],
-    "run": [
-     "ext-kernels"
-    ]
-   },
-   "rule_exceptions": [
-    "switch",
-    "check"
-   ],
-   "module": null
-  },
-  {
-   "id": "llama.cpp/1.0.0/graph-cap",
-   "engine": "llama.cpp",
-   "version": "1.0.0",
-   "name": "graph-cap",
-   "title": "a context keeps CUDA graph executables for at most K graphs",
-   "state": "series",
-   "order": 20,
-   "applier": "git_apply",
-   "base": {
-    "kind": "git_commit",
-    "commit": "b1b770d90d94cad9e9ea5b993bdbc383a522fb28",
-    "tag": "b12359",
-    "release": "v1.0.0"
-   },
-   "switch": {
-    "kind": "env",
-    "name": "GGML_CUDA_GRAPH_MAX_KEYS",
-    "on": "2"
-   },
-   "switch_null_why": null,
-   "check": null,
-   "check_needs": [],
-   "marker": "GGML_CUDA_GRAPH_MAX_KEYS",
-   "knobs": [
-    "GGML_CUDA_GRAPH_MAX_KEYS",
-    "GGML_CUDA_GRAPH_STATS"
-   ],
-   "output": "identical",
-   "patch": "engines/llama.cpp/1.0.0/patches/20-graph-cap.patch",
-   "sha256": "7e57e7ac7e33a0502d60c47bd33bb7173b29020b01c0033eabadb736293de194",
-   "lines": {
-    "added": 93,
-    "removed": 0
-   },
-   "budget": {
-    "added": 100,
-    "removed": 0
-   },
-   "files": [
-    "ggml/src/ggml-cuda/ggml-cuda.cu"
-   ],
-   "depends_on": {
-    "apply": [],
-    "run": []
-   },
-   "rule_exceptions": [
-    "check"
-   ],
-   "module": null
-  },
-  {
-   "id": "llama.cpp/1.0.0/kv-stream",
-   "engine": "llama.cpp",
-   "version": "1.0.0",
-   "name": "kv-stream",
-   "title": "KV streaming: attention K/V in pinned host RAM, N cells a layer paged in VRAM",
-   "state": "series",
-   "order": 21,
-   "applier": "git_apply",
-   "base": {
-    "kind": "git_commit",
-    "commit": "b1b770d90d94cad9e9ea5b993bdbc383a522fb28",
-    "tag": "b12359",
-    "release": "v1.0.0"
-   },
-   "switch": {
-    "kind": "env",
-    "name": "LLAMA_KV_STREAM",
-    "on": "N: cells per layer kept in VRAM (a multiple of 4, >= 4096, below the context)"
-   },
-   "switch_null_why": null,
-   "check": "LLAMA_KV_STREAM_CHECK",
-   "check_needs": [
-    "LLAMA_KV_STREAM"
-   ],
-   "marker": "LLAMA_KV_STREAM",
-   "knobs": [
-    "LLAMA_KV_STREAM"
-   ],
-   "output": "quality-gated",
-   "patch": "engines/llama.cpp/1.0.0/patches/21-kv-stream.patch",
-   "sha256": "bb64a45519e948192a3511852e87aeb85cc8531fa736d5448c43ecb0b12b3c80",
-   "lines": {
-    "added": 922,
-    "removed": 8
-   },
-   "budget": {
-    "added": 970,
-    "removed": 8
-   },
-   "files": [
-    "ggml/src/ggml-cuda/fattn-common.cuh",
-    "ggml/src/ggml-cuda/fattn.cu",
-    "ggml/src/ggml-cuda/ggml-cuda.cu",
-    "ggml/src/ggml-cuda/kv-stream.cu",
-    "ggml/src/ggml-cuda/kv-stream.cuh",
-    "src/CMakeLists.txt",
-    "src/llama-kv-cache.cpp",
-    "src/llama-kv-stream.cpp",
-    "src/llama-kv-stream.h"
-   ],
-   "depends_on": {
-    "apply": [
-     "sparse-direct",
-     "fattn-vec-skip"
-    ],
-    "run": [
-     "sparse-direct",
-     "graph-cap"
-    ]
-   },
-   "rule_exceptions": [],
-   "module": null
-  },
-  {
-   "id": "llama.cpp/1.0.0/sparse-split",
-   "engine": "llama.cpp",
-   "version": "1.0.0",
-   "name": "sparse-split",
-   "title": "sparse mask build and index compaction split over blocks (rows < SMs)",
-   "state": "series",
-   "order": 22,
-   "applier": "git_apply",
-   "base": {
-    "kind": "git_commit",
-    "commit": "b1b770d90d94cad9e9ea5b993bdbc383a522fb28",
-    "tag": "b12359",
-    "release": "v1.0.0"
-   },
-   "switch": {
-    "kind": "env",
-    "name": "LLAMA_SPARSE_SPLIT",
-    "on": "1"
-   },
-   "switch_null_why": null,
-   "check": "LLAMA_SPARSE_SPLIT_CHECK",
-   "check_needs": [
-    "GGML_CUDA_DISABLE_GRAPHS"
-   ],
-   "marker": "LLAMA_SPARSE_SPLIT",
-   "knobs": [
-    "LLAMA_SPARSE_SPLIT"
-   ],
-   "output": "identical",
-   "patch": "engines/llama.cpp/1.0.0/patches/22-sparse-split.patch",
-   "sha256": "6a367716fae1ee8f9c37058406a77e20a4d84c5d52d3aae6bd35ac01bab22ec9",
-   "lines": {
-    "added": 190,
-    "removed": 9
-   },
-   "budget": {
-    "added": 200,
-    "removed": 9
-   },
-   "files": [
-    "ggml/src/ggml-cuda/fattn-common.cuh",
-    "ggml/src/ggml-cuda/fattn.cu",
-    "ggml/src/ggml-cuda/top-k-mask.cu"
-   ],
-   "depends_on": {
-    "apply": [],
-    "run": []
-   },
-   "rule_exceptions": [],
-   "module": null
-  },
   {
    "id": "llama.cpp/7592b61d3/moe-prefill",
    "engine": "llama.cpp",
@@ -1742,7 +537,9 @@
    "switch": {
     "kind": "env",
     "name": "LLAMA_SPARSE_DIRECT",
-    "on": "1"
+    "on": "1",
+    "default_run": "on",
+    "default_run_why": "on: identical (boltbeam-runs/guardrails-20261118 (ab-ident2)); part of the series a consumer runs where it has granted the mod on the chip"
    },
    "switch_null_why": null,
    "check": "LLAMA_SPARSE_DIRECT_CHECK",
@@ -1755,14 +552,14 @@
    ],
    "output": "identical",
    "patch": "engines/llama.cpp/b12521/patches/kv.patch",
-   "sha256": "8b3bc340e90ad9f2c31b2058eec9ec64552edc46113ed8ed80433d5e456f67f9",
+   "sha256": "a73a11cd4e98d3d6f3052b49cb9e4db6a93ae6e164635815b77ce3c68613495e",
    "lines": {
-    "added": 1346,
-    "removed": 28
+    "added": 1368,
+    "removed": 34
    },
    "budget": {
     "added": 1380,
-    "removed": 28
+    "removed": 34
    },
    "files": [
     "ggml/src/ggml-cuda/fattn-common.cuh",
@@ -1776,6 +573,7 @@
     "ggml/src/ggml-cuda/vendors/hip.h",
     "src/CMakeLists.txt",
     "src/llama-kv-cache.cpp",
+    "src/llama-kv-cache.h",
     "src/llama-kv-stream.cpp",
     "src/llama-kv-stream.h"
    ],
@@ -1803,7 +601,9 @@
    "switch": {
     "kind": "env",
     "name": "LLAMA_FATTN_VEC_SKIP",
-    "on": "1"
+    "on": "1",
+    "default_run": "on",
+    "default_run_why": "on: identical (boltbeam-runs/guardrails-20261118 (ab-ident2)); part of the series a consumer runs where it has granted the mod on the chip"
    },
    "switch_null_why": null,
    "check": "LLAMA_FATTN_VEC_SKIP_CHECK",
@@ -1816,14 +616,14 @@
    ],
    "output": "identical",
    "patch": "engines/llama.cpp/b12521/patches/kv.patch",
-   "sha256": "8b3bc340e90ad9f2c31b2058eec9ec64552edc46113ed8ed80433d5e456f67f9",
+   "sha256": "a73a11cd4e98d3d6f3052b49cb9e4db6a93ae6e164635815b77ce3c68613495e",
    "lines": {
-    "added": 1346,
-    "removed": 28
+    "added": 1368,
+    "removed": 34
    },
    "budget": {
     "added": 1380,
-    "removed": 28
+    "removed": 34
    },
    "files": [
     "ggml/src/ggml-cuda/fattn-common.cuh",
@@ -1837,6 +637,7 @@
     "ggml/src/ggml-cuda/vendors/hip.h",
     "src/CMakeLists.txt",
     "src/llama-kv-cache.cpp",
+    "src/llama-kv-cache.h",
     "src/llama-kv-stream.cpp",
     "src/llama-kv-stream.h"
    ],
@@ -1864,7 +665,9 @@
    "switch": {
     "kind": "env",
     "name": "LLAMA_KV_STREAM",
-    "on": "N: cells per layer kept in VRAM (a multiple of 4, >= 4096, below the context)"
+    "on": "N: cells per layer kept in VRAM (a multiple of 4, >= 4096, below the context)",
+    "default_run": "off",
+    "default_run_why": "off: quality-gated, its output can differ from stock (boltbeam-runs/mods-modules-20261118 (ab-kv2); boltbeam-runs/kv-stream-20261118/b12521 (ident, zero128); boltbeam-runs/rental-20261118/out (kvs11, kvs13, kvs14, kvs20: measured on 1.0.0, the same patch text); boltbeam-runs/graph-cap-20261119; boltbeam-runs/kvs-align-20261120 (control-block alignment: probe-n52852, probe-n65292, ident128, speed256q)); a consumer sets it only where its plan spends the memory it frees"
    },
    "switch_null_why": null,
    "check": "LLAMA_KV_STREAM_CHECK",
@@ -1877,14 +680,14 @@
    ],
    "output": "quality-gated",
    "patch": "engines/llama.cpp/b12521/patches/kv.patch",
-   "sha256": "8b3bc340e90ad9f2c31b2058eec9ec64552edc46113ed8ed80433d5e456f67f9",
+   "sha256": "a73a11cd4e98d3d6f3052b49cb9e4db6a93ae6e164635815b77ce3c68613495e",
    "lines": {
-    "added": 1346,
-    "removed": 28
+    "added": 1368,
+    "removed": 34
    },
    "budget": {
     "added": 1380,
-    "removed": 28
+    "removed": 34
    },
    "files": [
     "ggml/src/ggml-cuda/fattn-common.cuh",
@@ -1898,6 +701,7 @@
     "ggml/src/ggml-cuda/vendors/hip.h",
     "src/CMakeLists.txt",
     "src/llama-kv-cache.cpp",
+    "src/llama-kv-cache.h",
     "src/llama-kv-stream.cpp",
     "src/llama-kv-stream.h"
    ],
@@ -1927,7 +731,9 @@
    "switch": {
     "kind": "env",
     "name": "LLAMA_SPARSE_SPLIT",
-    "on": "1"
+    "on": "1",
+    "default_run": "on",
+    "default_run_why": "on: identical (boltbeam-runs/sparse-chain-20261119 (ident128-b12521; bench.out, check/, screen/, confirm/ measured on 1.0.0 with the same code)); part of the series a consumer runs where it has granted the mod on the chip"
    },
    "switch_null_why": null,
    "check": "LLAMA_SPARSE_SPLIT_CHECK",
@@ -1940,14 +746,14 @@
    ],
    "output": "identical",
    "patch": "engines/llama.cpp/b12521/patches/kv.patch",
-   "sha256": "8b3bc340e90ad9f2c31b2058eec9ec64552edc46113ed8ed80433d5e456f67f9",
+   "sha256": "a73a11cd4e98d3d6f3052b49cb9e4db6a93ae6e164635815b77ce3c68613495e",
    "lines": {
-    "added": 1346,
-    "removed": 28
+    "added": 1368,
+    "removed": 34
    },
    "budget": {
     "added": 1380,
-    "removed": 28
+    "removed": 34
    },
    "files": [
     "ggml/src/ggml-cuda/fattn-common.cuh",
@@ -1961,6 +767,7 @@
     "ggml/src/ggml-cuda/vendors/hip.h",
     "src/CMakeLists.txt",
     "src/llama-kv-cache.cpp",
+    "src/llama-kv-cache.h",
     "src/llama-kv-stream.cpp",
     "src/llama-kv-stream.h"
    ],
@@ -1972,11 +779,11 @@
    "module": "kv"
   },
   {
-   "id": "llama.cpp/b12521/idx-pooled",
+   "id": "llama.cpp/b12521/kv-pad-pow2",
    "engine": "llama.cpp",
    "version": "b12521",
-   "name": "idx-pooled",
-   "title": "indexer cache keeps pooled keys only",
+   "name": "kv-pad-pow2",
+   "title": "decode ubatches pad n_kv to a power of two (graph changes every 2,048 cells)",
    "state": "series",
    "order": 5,
    "applier": "git_apply",
@@ -1987,8 +794,76 @@
    },
    "switch": {
     "kind": "env",
+    "name": "LLAMA_KV_PAD_POW2",
+    "on": "1",
+    "default_run": "off",
+    "default_run_why": "off: the host-idle row ships off by default (commit f013df8, \"each off by default\"); its identity evidence is boltbeam-runs/hostidle-patches-20261122"
+   },
+   "switch_null_why": null,
+   "check": null,
+   "check_needs": [],
+   "marker": "LLAMA_KV_PAD_POW2",
+   "knobs": [
+    "LLAMA_KV_PAD_POW2"
+   ],
+   "output": "identical",
+   "patch": "engines/llama.cpp/b12521/patches/kv.patch",
+   "sha256": "a73a11cd4e98d3d6f3052b49cb9e4db6a93ae6e164635815b77ce3c68613495e",
+   "lines": {
+    "added": 1368,
+    "removed": 34
+   },
+   "budget": {
+    "added": 1380,
+    "removed": 34
+   },
+   "files": [
+    "ggml/src/ggml-cuda/fattn-common.cuh",
+    "ggml/src/ggml-cuda/fattn-mma-f16.cuh",
+    "ggml/src/ggml-cuda/fattn-vec.cuh",
+    "ggml/src/ggml-cuda/fattn.cu",
+    "ggml/src/ggml-cuda/ggml-cuda.cu",
+    "ggml/src/ggml-cuda/kv-stream.cu",
+    "ggml/src/ggml-cuda/kv-stream.cuh",
+    "ggml/src/ggml-cuda/top-k-mask.cu",
+    "ggml/src/ggml-cuda/vendors/hip.h",
+    "src/CMakeLists.txt",
+    "src/llama-kv-cache.cpp",
+    "src/llama-kv-cache.h",
+    "src/llama-kv-stream.cpp",
+    "src/llama-kv-stream.h"
+   ],
+   "depends_on": {
+    "apply": [],
+    "run": [
+     "kpool-pad-pow2"
+    ]
+   },
+   "rule_exceptions": [
+    "check"
+   ],
+   "module": "kv"
+  },
+  {
+   "id": "llama.cpp/b12521/idx-pooled",
+   "engine": "llama.cpp",
+   "version": "b12521",
+   "name": "idx-pooled",
+   "title": "indexer cache keeps pooled keys only",
+   "state": "series",
+   "order": 6,
+   "applier": "git_apply",
+   "base": {
+    "kind": "git_commit",
+    "commit": "6f311d7ad63dce97a3ad1deaafb7cc044bb8c26c",
+    "tag": "b12521"
+   },
+   "switch": {
+    "kind": "env",
     "name": "LLAMA_IDX_POOLED",
-    "on": "1"
+    "on": "1",
+    "default_run": "on",
+    "default_run_why": "on: identical (boltbeam-runs/guardrails-20261118 (ab-ident2)); part of the series a consumer runs where it has granted the mod on the chip"
    },
    "switch_null_why": null,
    "check": "LLAMA_IDX_POOLED_CHECK",
@@ -1999,20 +874,21 @@
    ],
    "output": "identical",
    "patch": "engines/llama.cpp/b12521/patches/indexer.patch",
-   "sha256": "674352ea56b7a6d83d01de715799397edd352733f5b22340574950c1ea7b7592",
+   "sha256": "c74e093e03a71fc66e18b10dfd62be1b0ff4d73b6246c82e3fc1f98d43353e15",
    "lines": {
-    "added": 1358,
-    "removed": 74
+    "added": 1426,
+    "removed": 78
    },
    "budget": {
     "added": 1430,
-    "removed": 74
+    "removed": 78
    },
    "files": [
     "ggml/src/ggml-cpu/ops.cpp",
     "ggml/src/ggml-cuda/lightning-indexer.cu",
     "ggml/src/ggml-cuda/top-k.cu",
     "ggml/src/ggml.c",
+    "src/llama-context.cpp",
     "src/llama-memory-hybrid-idx.cpp",
     "src/llama-memory-hybrid-idx.h",
     "src/llama-model.cpp",
@@ -2032,7 +908,7 @@
    "name": "kpool-input-device",
    "title": "k-pool inputs live on the device",
    "state": "series",
-   "order": 6,
+   "order": 7,
    "applier": "git_apply",
    "base": {
     "kind": "git_commit",
@@ -2042,7 +918,9 @@
    "switch": {
     "kind": "env",
     "name": "LLAMA_KPOOL_INPUT_DEVICE",
-    "on": "1"
+    "on": "1",
+    "default_run": "on",
+    "default_run_why": "on: identical (boltbeam-runs/guardrails-20261118 (ab-ident2)); part of the series a consumer runs where it has granted the mod on the chip"
    },
    "switch_null_why": null,
    "check": "LLAMA_KPOOL_INPUT_CHECK",
@@ -2053,20 +931,21 @@
    ],
    "output": "identical",
    "patch": "engines/llama.cpp/b12521/patches/indexer.patch",
-   "sha256": "674352ea56b7a6d83d01de715799397edd352733f5b22340574950c1ea7b7592",
+   "sha256": "c74e093e03a71fc66e18b10dfd62be1b0ff4d73b6246c82e3fc1f98d43353e15",
    "lines": {
-    "added": 1358,
-    "removed": 74
+    "added": 1426,
+    "removed": 78
    },
    "budget": {
     "added": 1430,
-    "removed": 74
+    "removed": 78
    },
    "files": [
     "ggml/src/ggml-cpu/ops.cpp",
     "ggml/src/ggml-cuda/lightning-indexer.cu",
     "ggml/src/ggml-cuda/top-k.cu",
     "ggml/src/ggml.c",
+    "src/llama-context.cpp",
     "src/llama-memory-hybrid-idx.cpp",
     "src/llama-memory-hybrid-idx.h",
     "src/llama-model.cpp",
@@ -2086,7 +965,7 @@
    "name": "idx-inplace",
    "title": "indexer scores pooled q8_0 keys in place",
    "state": "series",
-   "order": 7,
+   "order": 8,
    "applier": "git_apply",
    "base": {
     "kind": "git_commit",
@@ -2096,7 +975,9 @@
    "switch": {
     "kind": "env",
     "name": "LLAMA_IDX_INPLACE",
-    "on": "1"
+    "on": "1",
+    "default_run": "on",
+    "default_run_why": "on: identical (boltbeam-runs/guardrails-20261118 (ab-ident2)); part of the series a consumer runs where it has granted the mod on the chip"
    },
    "switch_null_why": null,
    "check": "LLAMA_IDX_INPLACE_CHECK",
@@ -2109,20 +990,21 @@
    ],
    "output": "identical",
    "patch": "engines/llama.cpp/b12521/patches/indexer.patch",
-   "sha256": "674352ea56b7a6d83d01de715799397edd352733f5b22340574950c1ea7b7592",
+   "sha256": "c74e093e03a71fc66e18b10dfd62be1b0ff4d73b6246c82e3fc1f98d43353e15",
    "lines": {
-    "added": 1358,
-    "removed": 74
+    "added": 1426,
+    "removed": 78
    },
    "budget": {
     "added": 1430,
-    "removed": 74
+    "removed": 78
    },
    "files": [
     "ggml/src/ggml-cpu/ops.cpp",
     "ggml/src/ggml-cuda/lightning-indexer.cu",
     "ggml/src/ggml-cuda/top-k.cu",
     "ggml/src/ggml.c",
+    "src/llama-context.cpp",
     "src/llama-memory-hybrid-idx.cpp",
     "src/llama-memory-hybrid-idx.h",
     "src/llama-model.cpp",
@@ -2144,7 +1026,7 @@
    "name": "topk-fused",
    "title": "radix top-k of a few rows in one launch",
    "state": "series",
-   "order": 8,
+   "order": 9,
    "applier": "git_apply",
    "base": {
     "kind": "git_commit",
@@ -2154,7 +1036,9 @@
    "switch": {
     "kind": "env",
     "name": "LLAMA_TOPK_FUSED",
-    "on": "1"
+    "on": "1",
+    "default_run": "on",
+    "default_run_why": "on: identical (boltbeam-runs/guardrails-20261118 (ab-ident2)); part of the series a consumer runs where it has granted the mod on the chip"
    },
    "switch_null_why": null,
    "check": "LLAMA_TOPK_FUSED_CHECK",
@@ -2168,20 +1052,21 @@
    ],
    "output": "identical",
    "patch": "engines/llama.cpp/b12521/patches/indexer.patch",
-   "sha256": "674352ea56b7a6d83d01de715799397edd352733f5b22340574950c1ea7b7592",
+   "sha256": "c74e093e03a71fc66e18b10dfd62be1b0ff4d73b6246c82e3fc1f98d43353e15",
    "lines": {
-    "added": 1358,
-    "removed": 74
+    "added": 1426,
+    "removed": 78
    },
    "budget": {
     "added": 1430,
-    "removed": 74
+    "removed": 78
    },
    "files": [
     "ggml/src/ggml-cpu/ops.cpp",
     "ggml/src/ggml-cuda/lightning-indexer.cu",
     "ggml/src/ggml-cuda/top-k.cu",
     "ggml/src/ggml.c",
+    "src/llama-context.cpp",
     "src/llama-memory-hybrid-idx.cpp",
     "src/llama-memory-hybrid-idx.h",
     "src/llama-model.cpp",
@@ -2201,7 +1086,7 @@
    "name": "idx-keys",
    "title": "indexer scores one key a thread for every decode token",
    "state": "series",
-   "order": 9,
+   "order": 10,
    "applier": "git_apply",
    "base": {
     "kind": "git_commit",
@@ -2211,7 +1096,9 @@
    "switch": {
     "kind": "env",
     "name": "LLAMA_IDX_KEYS",
-    "on": "1"
+    "on": "1",
+    "default_run": "on",
+    "default_run_why": "on: identical (boltbeam-runs/indexer-topk-20261119 (bench4.out, ident128/, screen/, confirm/)); part of the series a consumer runs where it has granted the mod on the chip"
    },
    "switch_null_why": null,
    "check": "LLAMA_IDX_KEYS_CHECK",
@@ -2225,20 +1112,21 @@
    ],
    "output": "identical",
    "patch": "engines/llama.cpp/b12521/patches/indexer.patch",
-   "sha256": "674352ea56b7a6d83d01de715799397edd352733f5b22340574950c1ea7b7592",
+   "sha256": "c74e093e03a71fc66e18b10dfd62be1b0ff4d73b6246c82e3fc1f98d43353e15",
    "lines": {
-    "added": 1358,
-    "removed": 74
+    "added": 1426,
+    "removed": 78
    },
    "budget": {
     "added": 1430,
-    "removed": 74
+    "removed": 78
    },
    "files": [
     "ggml/src/ggml-cpu/ops.cpp",
     "ggml/src/ggml-cuda/lightning-indexer.cu",
     "ggml/src/ggml-cuda/top-k.cu",
     "ggml/src/ggml.c",
+    "src/llama-context.cpp",
     "src/llama-memory-hybrid-idx.cpp",
     "src/llama-memory-hybrid-idx.h",
     "src/llama-model.cpp",
@@ -2260,7 +1148,7 @@
    "name": "topk-rowhist",
    "title": "fused radix top-k sums each pass's row histogram with atomics",
    "state": "series",
-   "order": 10,
+   "order": 11,
    "applier": "git_apply",
    "base": {
     "kind": "git_commit",
@@ -2270,7 +1158,9 @@
    "switch": {
     "kind": "env",
     "name": "LLAMA_TOPK_ROWHIST",
-    "on": "1"
+    "on": "1",
+    "default_run": "on",
+    "default_run_why": "on: identical (boltbeam-runs/indexer-topk-20261119 (bench4.out, ident128/, screen/, confirm/)); part of the series a consumer runs where it has granted the mod on the chip"
    },
    "switch_null_why": null,
    "check": "LLAMA_TOPK_ROWHIST_CHECK",
@@ -2284,20 +1174,21 @@
    ],
    "output": "identical",
    "patch": "engines/llama.cpp/b12521/patches/indexer.patch",
-   "sha256": "674352ea56b7a6d83d01de715799397edd352733f5b22340574950c1ea7b7592",
+   "sha256": "c74e093e03a71fc66e18b10dfd62be1b0ff4d73b6246c82e3fc1f98d43353e15",
    "lines": {
-    "added": 1358,
-    "removed": 74
+    "added": 1426,
+    "removed": 78
    },
    "budget": {
     "added": 1430,
-    "removed": 74
+    "removed": 78
    },
    "files": [
     "ggml/src/ggml-cpu/ops.cpp",
     "ggml/src/ggml-cuda/lightning-indexer.cu",
     "ggml/src/ggml-cuda/top-k.cu",
     "ggml/src/ggml.c",
+    "src/llama-context.cpp",
     "src/llama-memory-hybrid-idx.cpp",
     "src/llama-memory-hybrid-idx.h",
     "src/llama-model.cpp",
@@ -2319,7 +1210,7 @@
    "name": "kpool-mask-range",
    "title": "indexer pool mask as each token's visible range, not a dense F16 mask",
    "state": "series",
-   "order": 11,
+   "order": 12,
    "applier": "git_apply",
    "base": {
     "kind": "git_commit",
@@ -2329,7 +1220,9 @@
    "switch": {
     "kind": "env",
     "name": "LLAMA_KPOOL_MASK_RANGE",
-    "on": "1"
+    "on": "1",
+    "default_run": "on",
+    "default_run_why": "on: identical (boltbeam-runs/prefill-256k-20261119 (gate-kp-ident/, gate-kp-screen/, gate-kp-confirm/)); part of the series a consumer runs where it has granted the mod on the chip"
    },
    "switch_null_why": null,
    "check": "LLAMA_KPOOL_MASK_RANGE_CHECK",
@@ -2342,20 +1235,21 @@
    ],
    "output": "identical",
    "patch": "engines/llama.cpp/b12521/patches/indexer.patch",
-   "sha256": "674352ea56b7a6d83d01de715799397edd352733f5b22340574950c1ea7b7592",
+   "sha256": "c74e093e03a71fc66e18b10dfd62be1b0ff4d73b6246c82e3fc1f98d43353e15",
    "lines": {
-    "added": 1358,
-    "removed": 74
+    "added": 1426,
+    "removed": 78
    },
    "budget": {
     "added": 1430,
-    "removed": 74
+    "removed": 78
    },
    "files": [
     "ggml/src/ggml-cpu/ops.cpp",
     "ggml/src/ggml-cuda/lightning-indexer.cu",
     "ggml/src/ggml-cuda/top-k.cu",
     "ggml/src/ggml.c",
+    "src/llama-context.cpp",
     "src/llama-memory-hybrid-idx.cpp",
     "src/llama-memory-hybrid-idx.h",
     "src/llama-model.cpp",
@@ -2369,13 +1263,135 @@
    "module": "indexer"
   },
   {
+   "id": "llama.cpp/b12521/kpool-pad-pow2",
+   "engine": "llama.cpp",
+   "version": "b12521",
+   "name": "kpool-pad-pow2",
+   "title": "decode ubatches pad the k-pool list like kv-pad-pow2 pads n_kv",
+   "state": "series",
+   "order": 13,
+   "applier": "git_apply",
+   "base": {
+    "kind": "git_commit",
+    "commit": "6f311d7ad63dce97a3ad1deaafb7cc044bb8c26c",
+    "tag": "b12521"
+   },
+   "switch": {
+    "kind": "env",
+    "name": "LLAMA_KPOOL_PAD_POW2",
+    "on": "1",
+    "default_run": "off",
+    "default_run_why": "off: the host-idle row ships off by default (commit f013df8, \"each off by default\"); its identity evidence is boltbeam-runs/hostidle-patches-20261122"
+   },
+   "switch_null_why": null,
+   "check": null,
+   "check_needs": [],
+   "marker": "LLAMA_KPOOL_PAD_POW2",
+   "knobs": [
+    "LLAMA_KPOOL_PAD_POW2"
+   ],
+   "output": "identical",
+   "patch": "engines/llama.cpp/b12521/patches/indexer.patch",
+   "sha256": "c74e093e03a71fc66e18b10dfd62be1b0ff4d73b6246c82e3fc1f98d43353e15",
+   "lines": {
+    "added": 1426,
+    "removed": 78
+   },
+   "budget": {
+    "added": 1430,
+    "removed": 78
+   },
+   "files": [
+    "ggml/src/ggml-cpu/ops.cpp",
+    "ggml/src/ggml-cuda/lightning-indexer.cu",
+    "ggml/src/ggml-cuda/top-k.cu",
+    "ggml/src/ggml.c",
+    "src/llama-context.cpp",
+    "src/llama-memory-hybrid-idx.cpp",
+    "src/llama-memory-hybrid-idx.h",
+    "src/llama-model.cpp",
+    "src/models/qwen4exp.cpp"
+   ],
+   "depends_on": {
+    "apply": [],
+    "run": [
+     "kv-pad-pow2"
+    ]
+   },
+   "rule_exceptions": [
+    "check"
+   ],
+   "module": "indexer"
+  },
+  {
+   "id": "llama.cpp/b12521/kpool-async-upload",
+   "engine": "llama.cpp",
+   "version": "b12521",
+   "name": "kpool-async-upload",
+   "title": "k-pool device rows upload on the compute stream, no host sync",
+   "state": "series",
+   "order": 14,
+   "applier": "git_apply",
+   "base": {
+    "kind": "git_commit",
+    "commit": "6f311d7ad63dce97a3ad1deaafb7cc044bb8c26c",
+    "tag": "b12521"
+   },
+   "switch": {
+    "kind": "env",
+    "name": "LLAMA_KPOOL_ASYNC_UPLOAD",
+    "on": "1",
+    "default_run": "off",
+    "default_run_why": "off: the host-idle row ships off by default (commit f013df8, \"each off by default\"); its identity evidence is boltbeam-runs/hostidle-patches-20261122"
+   },
+   "switch_null_why": null,
+   "check": null,
+   "check_needs": [],
+   "marker": "LLAMA_KPOOL_ASYNC_UPLOAD",
+   "knobs": [
+    "LLAMA_KPOOL_ASYNC_UPLOAD"
+   ],
+   "output": "identical",
+   "patch": "engines/llama.cpp/b12521/patches/indexer.patch",
+   "sha256": "c74e093e03a71fc66e18b10dfd62be1b0ff4d73b6246c82e3fc1f98d43353e15",
+   "lines": {
+    "added": 1426,
+    "removed": 78
+   },
+   "budget": {
+    "added": 1430,
+    "removed": 78
+   },
+   "files": [
+    "ggml/src/ggml-cpu/ops.cpp",
+    "ggml/src/ggml-cuda/lightning-indexer.cu",
+    "ggml/src/ggml-cuda/top-k.cu",
+    "ggml/src/ggml.c",
+    "src/llama-context.cpp",
+    "src/llama-memory-hybrid-idx.cpp",
+    "src/llama-memory-hybrid-idx.h",
+    "src/llama-model.cpp",
+    "src/models/qwen4exp.cpp"
+   ],
+   "depends_on": {
+    "apply": [],
+    "run": [
+     "kpool-input-device"
+    ]
+   },
+   "rule_exceptions": [
+    "check"
+   ],
+   "module": "indexer"
+  },
+  {
    "id": "llama.cpp/b12521/ext-kernels",
    "engine": "llama.cpp",
    "version": "b12521",
    "name": "ext-kernels",
    "title": "external kernel hook",
    "state": "series",
-   "order": 12,
+   "order": 15,
    "applier": "git_apply",
    "base": {
     "kind": "git_commit",
@@ -2385,7 +1401,9 @@
    "switch": {
     "kind": "env",
     "name": "GGML_CUDA_EXT_KERNELS",
-    "on": "/path/manifest.json"
+    "on": "/path/manifest.json",
+    "default_run": "on",
+    "default_run_why": "on: identical (boltbeam-runs/guardrails-20261118 (ab-xcheck)); part of the series a consumer runs where it has granted the mod on the chip"
    },
    "switch_null_why": null,
    "check": "GGML_CUDA_EXT_KERNELS_CHECK",
@@ -2399,13 +1417,13 @@
    ],
    "output": "identical",
    "patch": "engines/llama.cpp/b12521/patches/kernels.patch",
-   "sha256": "4d00c2962c1bc30e2d00faaac54e9f8e34295c909cdae51c9752327f8606d58e",
+   "sha256": "8e6ea718ddc02b6437e751726b1532a4ab080bb66a19ed5b764fc0e5034926c3",
    "lines": {
-    "added": 1017,
+    "added": 1070,
     "removed": 10
    },
    "budget": {
-    "added": 1017,
+    "added": 1070,
     "removed": 10
    },
    "files": [
@@ -2430,7 +1448,7 @@
    "name": "ext-kernels-window",
    "title": "kernel hook takes a window of nodes: one generated kernel for a region",
    "state": "series",
-   "order": 13,
+   "order": 16,
    "applier": "git_apply",
    "base": {
     "kind": "git_commit",
@@ -2448,13 +1466,13 @@
    ],
    "output": "identical",
    "patch": "engines/llama.cpp/b12521/patches/kernels.patch",
-   "sha256": "4d00c2962c1bc30e2d00faaac54e9f8e34295c909cdae51c9752327f8606d58e",
+   "sha256": "8e6ea718ddc02b6437e751726b1532a4ab080bb66a19ed5b764fc0e5034926c3",
    "lines": {
-    "added": 1017,
+    "added": 1070,
     "removed": 10
    },
    "budget": {
-    "added": 1017,
+    "added": 1070,
     "removed": 10
    },
    "files": [
@@ -2484,7 +1502,7 @@
    "name": "graph-cap",
    "title": "a context keeps CUDA graph executables for at most K graphs",
    "state": "series",
-   "order": 14,
+   "order": 17,
    "applier": "git_apply",
    "base": {
     "kind": "git_commit",
@@ -2494,7 +1512,9 @@
    "switch": {
     "kind": "env",
     "name": "GGML_CUDA_GRAPH_MAX_KEYS",
-    "on": "2"
+    "on": "2",
+    "default_run": "on",
+    "default_run_why": "on: identical (boltbeam-runs/graph-cap-20261119); part of the series a consumer runs where it has granted the mod on the chip"
    },
    "switch_null_why": null,
    "check": null,
@@ -2506,13 +1526,13 @@
    ],
    "output": "identical",
    "patch": "engines/llama.cpp/b12521/patches/kernels.patch",
-   "sha256": "4d00c2962c1bc30e2d00faaac54e9f8e34295c909cdae51c9752327f8606d58e",
+   "sha256": "8e6ea718ddc02b6437e751726b1532a4ab080bb66a19ed5b764fc0e5034926c3",
    "lines": {
-    "added": 1017,
+    "added": 1070,
     "removed": 10
    },
    "budget": {
-    "added": 1017,
+    "added": 1070,
     "removed": 10
    },
    "files": [
@@ -2539,7 +1559,7 @@
    "name": "concat-rows",
    "title": "non-contiguous concat: a block takes as many whole rows as fit",
    "state": "series",
-   "order": 15,
+   "order": 18,
    "applier": "git_apply",
    "base": {
     "kind": "git_commit",
@@ -2549,7 +1569,9 @@
    "switch": {
     "kind": "env",
     "name": "GGML_CUDA_CONCAT_ROWS",
-    "on": "1"
+    "on": "1",
+    "default_run": "on",
+    "default_run_why": "on: identical (boltbeam-runs/concat-launch-shape-20261120 (ident128/, confirm/; README.md '2026-11-20 7:22-7:29 AM EST' and '7:29-8:06 AM EST')); part of the series a consumer runs where it has granted the mod on the chip"
    },
    "switch_null_why": null,
    "check": "GGML_CUDA_CONCAT_ROWS_CHECK",
@@ -2562,13 +1584,13 @@
    ],
    "output": "identical",
    "patch": "engines/llama.cpp/b12521/patches/kernels.patch",
-   "sha256": "4d00c2962c1bc30e2d00faaac54e9f8e34295c909cdae51c9752327f8606d58e",
+   "sha256": "8e6ea718ddc02b6437e751726b1532a4ab080bb66a19ed5b764fc0e5034926c3",
    "lines": {
-    "added": 1017,
+    "added": 1070,
     "removed": 10
    },
    "budget": {
-    "added": 1017,
+    "added": 1070,
     "removed": 10
    },
    "files": [
@@ -2593,7 +1615,7 @@
    "name": "graph-cpy-kernel",
    "title": "a captured strided copy is a kernel node, so its CUDA graph updates in place",
    "state": "series",
-   "order": 16,
+   "order": 19,
    "applier": "git_apply",
    "base": {
     "kind": "git_commit",
@@ -2603,7 +1625,9 @@
    "switch": {
     "kind": "env",
     "name": "GGML_CUDA_GRAPH_CPY_KERNEL",
-    "on": "1"
+    "on": "1",
+    "default_run": "off",
+    "default_run_why": "off: ships off by default (commit 617b227): no speed gain resolved in boltbeam-runs/graph-fix-20261121 (diag/, ident128/, time256k/)"
    },
    "switch_null_why": null,
    "check": null,
@@ -2614,13 +1638,13 @@
    ],
    "output": "identical",
    "patch": "engines/llama.cpp/b12521/patches/kernels.patch",
-   "sha256": "4d00c2962c1bc30e2d00faaac54e9f8e34295c909cdae51c9752327f8606d58e",
+   "sha256": "8e6ea718ddc02b6437e751726b1532a4ab080bb66a19ed5b764fc0e5034926c3",
    "lines": {
-    "added": 1017,
+    "added": 1070,
     "removed": 10
    },
    "budget": {
-    "added": 1017,
+    "added": 1070,
     "removed": 10
    },
    "files": [
@@ -2641,13 +1665,62 @@
    "module": "kernels"
   },
   {
+   "id": "llama.cpp/b12521/pack-scatter",
+   "engine": "llama.cpp",
+   "version": "b12521",
+   "name": "pack-scatter",
+   "title": "CUDA proc: one packed upload scattered to several tensors by one kernel",
+   "state": "series",
+   "order": 20,
+   "applier": "git_apply",
+   "base": {
+    "kind": "git_commit",
+    "commit": "6f311d7ad63dce97a3ad1deaafb7cc044bb8c26c",
+    "tag": "b12521"
+   },
+   "switch": null,
+   "switch_null_why": "an inert proc: unused unless GGML_SCHED_PACK_INPUTS=1 (sched-pack-inputs) calls it",
+   "check": null,
+   "check_needs": [],
+   "marker": "ggml_backend_cuda_pack_scatter",
+   "knobs": [],
+   "output": "identical",
+   "patch": "engines/llama.cpp/b12521/patches/kernels.patch",
+   "sha256": "8e6ea718ddc02b6437e751726b1532a4ab080bb66a19ed5b764fc0e5034926c3",
+   "lines": {
+    "added": 1070,
+    "removed": 10
+   },
+   "budget": {
+    "added": 1070,
+    "removed": 10
+   },
+   "files": [
+    "ggml/src/ggml-cuda/CMakeLists.txt",
+    "ggml/src/ggml-cuda/concat.cu",
+    "ggml/src/ggml-cuda/cpy.cu",
+    "ggml/src/ggml-cuda/ext-kernels.cpp",
+    "ggml/src/ggml-cuda/ggml-cuda.cu",
+    "ggml/src/ggml-cuda/vendors/hip.h"
+   ],
+   "depends_on": {
+    "apply": [],
+    "run": []
+   },
+   "rule_exceptions": [
+    "switch",
+    "check"
+   ],
+   "module": "kernels"
+  },
+  {
    "id": "llama.cpp/b12521/moe-inplace",
    "engine": "llama.cpp",
    "version": "b12521",
    "name": "moe-inplace",
    "title": "prefill reads cached experts in place",
    "state": "series",
-   "order": 17,
+   "order": 21,
    "applier": "git_apply",
    "base": {
     "kind": "git_commit",
@@ -2657,7 +1730,9 @@
    "switch": {
     "kind": "env",
     "name": "LLAMA_MOE_INPLACE",
-    "on": "1"
+    "on": "1",
+    "default_run": "on",
+    "default_run_why": "on: identical (boltbeam-runs/prefill-expert-inplace-20261115; boltbeam-runs/guardrails-20261118 (ab-mods3)); part of the series a consumer runs where it has granted the mod on the chip"
    },
    "switch_null_why": null,
    "check": "LLAMA_MOE_INPLACE_CHECK",
@@ -2704,7 +1779,7 @@
    "name": "cublas-shared",
    "title": "one cuBLAS handle and workspace per device for every context",
    "state": "series",
-   "order": 18,
+   "order": 22,
    "applier": "git_apply",
    "base": {
     "kind": "git_commit",
@@ -2714,7 +1789,9 @@
    "switch": {
     "kind": "env",
     "name": "LLAMA_CUBLAS_SHARED",
-    "on": "1"
+    "on": "1",
+    "default_run": "on",
+    "default_run_why": "on: identical (boltbeam-runs/guardrails-20261118 (ab-ident2)); part of the series a consumer runs where it has granted the mod on the chip"
    },
    "switch_null_why": null,
    "check": null,
@@ -2761,7 +1838,7 @@
    "name": "draft-route-count",
    "title": "diagnostic: count the experts the draft's router picks",
    "state": "series",
-   "order": 19,
+   "order": 23,
    "applier": "git_apply",
    "base": {
     "kind": "git_commit",
@@ -2771,7 +1848,9 @@
    "switch": {
     "kind": "env",
     "name": "LLAMA_DRAFT_ROUTE_COUNT",
-    "on": "a file path"
+    "on": "a file path",
+    "default_run": "on",
+    "default_run_why": "on: identical (boltbeam-runs/conversation-server-design-20261117 (S2a: ID0, RC; P7a: HA0); boltbeam-runs/guardrails-20261118 (ab-mods3)); part of the series a consumer runs where it has granted the mod on the chip"
    },
    "switch_null_why": null,
    "check": null,
@@ -2818,7 +1897,7 @@
    "name": "mtp-share-head",
    "title": "draft head reads the target's output projection",
    "state": "series",
-   "order": 20,
+   "order": 24,
    "applier": "git_apply",
    "base": {
     "kind": "git_commit",
@@ -2828,7 +1907,9 @@
    "switch": {
     "kind": "env",
     "name": "LLAMA_MTP_SHARE_HEAD",
-    "on": "1"
+    "on": "1",
+    "default_run": "off",
+    "default_run_why": "off: quality-gated, the draft's proposals can differ (boltbeam-runs/quality-gate-x16-20261114 (dgate.out), stack-margin-20261114; boltbeam-runs/guardrails-20261118 (ab-xcheck, ab-screen2); boltbeam-runs/pending-row-fix-20261120 (det/, ident128/, confirm/); boltbeam-runs/reply-determinism-20261120); a consumer sets it only where its plan needs the memory"
    },
    "switch_null_why": null,
    "check": null,
@@ -2878,7 +1959,7 @@
    "name": "graph-slots",
    "title": "draft context keeps a graph per small ubatch size",
    "state": "series",
-   "order": 21,
+   "order": 25,
    "applier": "git_apply",
    "base": {
     "kind": "git_commit",
@@ -2888,7 +1969,9 @@
    "switch": {
     "kind": "env",
     "name": "LLAMA_GRAPH_SLOTS",
-    "on": "1"
+    "on": "1",
+    "default_run": "on",
+    "default_run_why": "on: identical (boltbeam-runs/guardrails-20261118 (ab-ident2)); part of the series a consumer runs where it has granted the mod on the chip"
    },
    "switch_null_why": null,
    "check": null,
@@ -2939,7 +2022,7 @@
    "name": "rs-one-copy",
    "title": "one recurrent state plane; accepted draft tokens replayed in the next graph",
    "state": "series",
-   "order": 22,
+   "order": 26,
    "applier": "git_apply",
    "base": {
     "kind": "git_commit",
@@ -2949,7 +2032,9 @@
    "switch": {
     "kind": "env",
     "name": "LLAMA_RS_ONE_COPY",
-    "on": "1"
+    "on": "1",
+    "default_run": "off",
+    "default_run_why": "off: quality-gated (boltbeam-runs/conversation-server-design-20261117 (OC1, ab-OC3, OC6, RT; BUILD.md); boltbeam-runs/guardrails-20261118 (ab-xcheck, ab-screen2)); it pays only where the plan spends the memory it frees"
    },
    "switch_null_why": null,
    "check": "LLAMA_RS_ONE_COPY_CHECK",
@@ -3000,7 +2085,7 @@
    "name": "ckpt-pinned",
    "title": "context checkpoints in a pinned pool",
    "state": "series",
-   "order": 23,
+   "order": 27,
    "applier": "git_apply",
    "base": {
     "kind": "git_commit",
@@ -3010,7 +2095,9 @@
    "switch": {
     "kind": "env",
     "name": "LLAMA_CKPT_PINNED",
-    "on": "1"
+    "on": "1",
+    "default_run": "on",
+    "default_run_why": "on: identical (boltbeam-runs/guardrails-20261118 (ab-ident2)); part of the series a consumer runs where it has granted the mod on the chip"
    },
    "switch_null_why": null,
    "check": "LLAMA_CKPT_PINNED_CHECK",
@@ -3021,14 +2108,14 @@
    ],
    "output": "identical",
    "patch": "engines/llama.cpp/b12521/patches/host.patch",
-   "sha256": "3b204db13fccb78cd78626b91a34b6ff68e13ca7d5bf991255d93d14008a473e",
+   "sha256": "dffdc259bbca5377341bf1635d12bf94b41c322e0f268835aa7e90334f3d5290",
    "lines": {
-    "added": 555,
-    "removed": 3
+    "added": 614,
+    "removed": 5
    },
    "budget": {
-    "added": 590,
-    "removed": 3
+    "added": 615,
+    "removed": 5
    },
    "files": [
     "common/common.cpp",
@@ -3062,7 +2149,7 @@
    "name": "tokenize-incr",
    "title": "server tokenizes only the prompt's new part",
    "state": "series",
-   "order": 24,
+   "order": 28,
    "applier": "git_apply",
    "base": {
     "kind": "git_commit",
@@ -3072,7 +2159,9 @@
    "switch": {
     "kind": "env",
     "name": "LLAMA_TOKENIZE_INCR",
-    "on": "1"
+    "on": "1",
+    "default_run": "on",
+    "default_run_why": "on: identical (boltbeam-runs/guardrails-20261118 (ab-ident2)); part of the series a consumer runs where it has granted the mod on the chip"
    },
    "switch_null_why": null,
    "check": "LLAMA_TOKENIZE_INCR_CHECK",
@@ -3085,14 +2174,14 @@
    ],
    "output": "identical",
    "patch": "engines/llama.cpp/b12521/patches/host.patch",
-   "sha256": "3b204db13fccb78cd78626b91a34b6ff68e13ca7d5bf991255d93d14008a473e",
+   "sha256": "dffdc259bbca5377341bf1635d12bf94b41c322e0f268835aa7e90334f3d5290",
    "lines": {
-    "added": 555,
-    "removed": 3
+    "added": 614,
+    "removed": 5
    },
    "budget": {
-    "added": 590,
-    "removed": 3
+    "added": 615,
+    "removed": 5
    },
    "files": [
     "common/common.cpp",
@@ -3126,7 +2215,7 @@
    "name": "ple-prefetch",
    "title": "per-layer embedding rows read ahead on a thread",
    "state": "series",
-   "order": 25,
+   "order": 29,
    "applier": "git_apply",
    "base": {
     "kind": "git_commit",
@@ -3136,7 +2225,9 @@
    "switch": {
     "kind": "env",
     "name": "LLAMA_PLE_PREFETCH_TURN",
-    "on": "1"
+    "on": "1",
+    "default_run": "on",
+    "default_run_why": "on: identical (boltbeam-runs/guardrails-20261118 (ab-ident2)); part of the series a consumer runs where it has granted the mod on the chip"
    },
    "switch_null_why": null,
    "check": null,
@@ -3147,14 +2238,14 @@
    ],
    "output": "identical",
    "patch": "engines/llama.cpp/b12521/patches/host.patch",
-   "sha256": "3b204db13fccb78cd78626b91a34b6ff68e13ca7d5bf991255d93d14008a473e",
+   "sha256": "dffdc259bbca5377341bf1635d12bf94b41c322e0f268835aa7e90334f3d5290",
    "lines": {
-    "added": 555,
-    "removed": 3
+    "added": 614,
+    "removed": 5
    },
    "budget": {
-    "added": 590,
-    "removed": 3
+    "added": 615,
+    "removed": 5
    },
    "files": [
     "common/common.cpp",
@@ -3190,7 +2281,7 @@
    "name": "ple-prefetch-step",
    "title": "per-layer embedding rows read ahead as each draft token is known",
    "state": "series",
-   "order": 26,
+   "order": 30,
    "applier": "git_apply",
    "base": {
     "kind": "git_commit",
@@ -3200,7 +2291,9 @@
    "switch": {
     "kind": "env",
     "name": "LLAMA_PLE_PREFETCH_STEP",
-    "on": "1"
+    "on": "1",
+    "default_run": "on",
+    "default_run_why": "on: identical (boltbeam-runs/ple-cache-20261119 (step-ident, step-screen, step-evscreen, step-evconfirm; README.md section 7)); part of the series a consumer runs where it has granted the mod on the chip"
    },
    "switch_null_why": null,
    "check": null,
@@ -3211,14 +2304,14 @@
    ],
    "output": "identical",
    "patch": "engines/llama.cpp/b12521/patches/host.patch",
-   "sha256": "3b204db13fccb78cd78626b91a34b6ff68e13ca7d5bf991255d93d14008a473e",
+   "sha256": "dffdc259bbca5377341bf1635d12bf94b41c322e0f268835aa7e90334f3d5290",
    "lines": {
-    "added": 555,
-    "removed": 3
+    "added": 614,
+    "removed": 5
    },
    "budget": {
-    "added": 590,
-    "removed": 3
+    "added": 615,
+    "removed": 5
    },
    "files": [
     "common/common.cpp",
@@ -3254,7 +2347,7 @@
    "name": "sched-async-inputs",
    "title": "scheduler uploads host inputs on the split's stream, no host sync",
    "state": "series",
-   "order": 27,
+   "order": 31,
    "applier": "git_apply",
    "base": {
     "kind": "git_commit",
@@ -3264,7 +2357,9 @@
    "switch": {
     "kind": "env",
     "name": "GGML_SCHED_ASYNC_INPUTS",
-    "on": "1"
+    "on": "1",
+    "default_run": "on",
+    "default_run_why": "on: identical (boltbeam-runs/host-idle-b-20261118 (ab-chk20, ab-confirm20); boltbeam-runs/host-idle-a-20261118 (ab-ident, 1.0.0)); part of the series a consumer runs where it has granted the mod on the chip"
    },
    "switch_null_why": null,
    "check": "GGML_SCHED_ASYNC_INPUTS_CHECK",
@@ -3277,14 +2372,14 @@
    ],
    "output": "identical",
    "patch": "engines/llama.cpp/b12521/patches/host.patch",
-   "sha256": "3b204db13fccb78cd78626b91a34b6ff68e13ca7d5bf991255d93d14008a473e",
+   "sha256": "dffdc259bbca5377341bf1635d12bf94b41c322e0f268835aa7e90334f3d5290",
    "lines": {
-    "added": 555,
-    "removed": 3
+    "added": 614,
+    "removed": 5
    },
    "budget": {
-    "added": 590,
-    "removed": 3
+    "added": 615,
+    "removed": 5
    },
    "files": [
     "common/common.cpp",
@@ -3318,7 +2413,7 @@
    "name": "rbudget-backend",
    "title": "a reasoning budget keeps backend (GPU) sampling on",
    "state": "series",
-   "order": 28,
+   "order": 32,
    "applier": "git_apply",
    "base": {
     "kind": "git_commit",
@@ -3328,7 +2423,9 @@
    "switch": {
     "kind": "env",
     "name": "LLAMA_RBUDGET_BACKEND",
-    "on": "1"
+    "on": "1",
+    "default_run": "off",
+    "default_run_why": "off: ships off by default (commit f35a44d): its gain was measured on one chip and shape only (boltbeam-runs/eng-night-20261121 (ab-rb-256k, force-b64, ident-rb-b64))"
    },
    "switch_null_why": null,
    "check": null,
@@ -3339,14 +2436,14 @@
    ],
    "output": "identical",
    "patch": "engines/llama.cpp/b12521/patches/host.patch",
-   "sha256": "3b204db13fccb78cd78626b91a34b6ff68e13ca7d5bf991255d93d14008a473e",
+   "sha256": "dffdc259bbca5377341bf1635d12bf94b41c322e0f268835aa7e90334f3d5290",
    "lines": {
-    "added": 555,
-    "removed": 3
+    "added": 614,
+    "removed": 5
    },
    "budget": {
-    "added": 590,
-    "removed": 3
+    "added": 615,
+    "removed": 5
    },
    "files": [
     "common/common.cpp",
@@ -3376,6 +2473,142 @@
    "module": "host"
   },
   {
+   "id": "llama.cpp/b12521/sched-pack-inputs",
+   "engine": "llama.cpp",
+   "version": "b12521",
+   "name": "sched-pack-inputs",
+   "title": "a split's staged host inputs go as one packed copy + one scatter kernel",
+   "state": "series",
+   "order": 33,
+   "applier": "git_apply",
+   "base": {
+    "kind": "git_commit",
+    "commit": "6f311d7ad63dce97a3ad1deaafb7cc044bb8c26c",
+    "tag": "b12521"
+   },
+   "switch": {
+    "kind": "env",
+    "name": "GGML_SCHED_PACK_INPUTS",
+    "on": "1",
+    "default_run": "off",
+    "default_run_why": "off: the host-idle row ships off by default (commit f013df8, \"each off by default\"); its identity evidence is boltbeam-runs/hostidle-patches-20261122"
+   },
+   "switch_null_why": null,
+   "check": "GGML_SCHED_ASYNC_INPUTS_CHECK",
+   "check_needs": [
+    "GGML_SCHED_ASYNC_INPUTS",
+    "GGML_SCHED_PACK_INPUTS"
+   ],
+   "marker": "GGML_SCHED_PACK_INPUTS",
+   "knobs": [
+    "GGML_SCHED_PACK_INPUTS"
+   ],
+   "output": "identical",
+   "patch": "engines/llama.cpp/b12521/patches/host.patch",
+   "sha256": "dffdc259bbca5377341bf1635d12bf94b41c322e0f268835aa7e90334f3d5290",
+   "lines": {
+    "added": 614,
+    "removed": 5
+   },
+   "budget": {
+    "added": 615,
+    "removed": 5
+   },
+   "files": [
+    "common/common.cpp",
+    "common/common.h",
+    "common/reasoning-budget.cpp",
+    "common/reasoning-budget.h",
+    "common/sampling.cpp",
+    "common/speculative.cpp",
+    "ggml/src/ggml-backend.cpp",
+    "include/llama.h",
+    "src/llama-mmap.cpp",
+    "src/llama-mmap.h",
+    "src/llama-model.cpp",
+    "src/llama-model.h",
+    "src/models/models.h",
+    "src/models/qwen4exp-prefetch.cpp",
+    "tools/server/server-common.cpp",
+    "tools/server/server-context.cpp"
+   ],
+   "depends_on": {
+    "apply": [],
+    "run": [
+     "sched-async-inputs",
+     "pack-scatter"
+    ]
+   },
+   "rule_exceptions": [],
+   "module": "host"
+  },
+  {
+   "id": "llama.cpp/b12521/spec-prompt-ref",
+   "engine": "llama.cpp",
+   "version": "b12521",
+   "name": "spec-prompt-ref",
+   "title": "the drafter reads the slot tokens in place, no per-step prompt copy",
+   "state": "series",
+   "order": 34,
+   "applier": "git_apply",
+   "base": {
+    "kind": "git_commit",
+    "commit": "6f311d7ad63dce97a3ad1deaafb7cc044bb8c26c",
+    "tag": "b12521"
+   },
+   "switch": {
+    "kind": "env",
+    "name": "LLAMA_SPEC_PROMPT_REF",
+    "on": "1",
+    "default_run": "off",
+    "default_run_why": "off: the host-idle row ships off by default (commit f013df8, \"each off by default\"); its identity evidence is boltbeam-runs/hostidle-patches-20261122"
+   },
+   "switch_null_why": null,
+   "check": "LLAMA_SPEC_PROMPT_REF_CHECK",
+   "check_needs": [
+    "LLAMA_SPEC_PROMPT_REF"
+   ],
+   "marker": "LLAMA_SPEC_PROMPT_REF",
+   "knobs": [
+    "LLAMA_SPEC_PROMPT_REF"
+   ],
+   "output": "identical",
+   "patch": "engines/llama.cpp/b12521/patches/host.patch",
+   "sha256": "dffdc259bbca5377341bf1635d12bf94b41c322e0f268835aa7e90334f3d5290",
+   "lines": {
+    "added": 614,
+    "removed": 5
+   },
+   "budget": {
+    "added": 615,
+    "removed": 5
+   },
+   "files": [
+    "common/common.cpp",
+    "common/common.h",
+    "common/reasoning-budget.cpp",
+    "common/reasoning-budget.h",
+    "common/sampling.cpp",
+    "common/speculative.cpp",
+    "ggml/src/ggml-backend.cpp",
+    "include/llama.h",
+    "src/llama-mmap.cpp",
+    "src/llama-mmap.h",
+    "src/llama-model.cpp",
+    "src/llama-model.h",
+    "src/models/models.h",
+    "src/models/qwen4exp-prefetch.cpp",
+    "tools/server/server-common.cpp",
+    "tools/server/server-context.cpp"
+   ],
+   "depends_on": {
+    "apply": [],
+    "run": []
+   },
+   "rule_exceptions": [],
+   "module": "host"
+  },
+  {
    "id": "llama.cpp/b12521/ple-prefetch-prompt",
    "engine": "llama.cpp",
    "version": "b12521",
@@ -3392,7 +2625,9 @@
    "switch": {
     "kind": "env",
     "name": "LLAMA_PLE_PREFETCH_TURN",
-    "on": "2"
+    "on": "2",
+    "default_run": "off",
+    "default_run_why": "off: parked, not part of the series (boltbeam-runs/prefill-256k-20261119 (gate-ident, gate-screen, gate-confirm; README.md 'Test #1'))"
    },
    "switch_null_why": null,
    "check": null,
@@ -3428,6 +2663,2604 @@
     "check"
    ],
    "module": null
+  },
+  {
+   "id": "llama.cpp/b12681/sparse-direct",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "name": "sparse-direct",
+   "title": "sparse attention reads q8_0 K/V rows by index",
+   "state": "series",
+   "order": 1,
+   "applier": "git_apply",
+   "base": {
+    "kind": "git_commit",
+    "commit": "d141011c25781519123be51019441cd710260cb2",
+    "tag": "b12681"
+   },
+   "switch": {
+    "kind": "env",
+    "name": "LLAMA_SPARSE_DIRECT",
+    "on": "1",
+    "default_run": "on",
+    "default_run_why": "on: identical on b12681: its check mode 0 differ over turns 1-34 (boltbeam-runs/port-b126xx-20261124 g7 CHK); on = held replies and draft schedules 57/57 at 256k and 86k (boltbeam-runs/port-b126xx-20261124 g5, g6), all switches off = stock 57/57 (g4)"
+   },
+   "switch_null_why": null,
+   "check": "LLAMA_SPARSE_DIRECT_CHECK",
+   "check_needs": [
+    "GGML_CUDA_DISABLE_GRAPHS"
+   ],
+   "marker": "LLAMA_SPARSE_DIRECT",
+   "knobs": [
+    "LLAMA_SPARSE_DIRECT"
+   ],
+   "output": "identical",
+   "patch": "engines/llama.cpp/b12681/patches/kv.patch",
+   "sha256": "68bea564a97be9d56a48300b8db42f3fc7b33945da44950f92dd54e451ea0da9",
+   "lines": {
+    "added": 1368,
+    "removed": 34
+   },
+   "budget": {
+    "added": 1440,
+    "removed": 34
+   },
+   "files": [
+    "ggml/src/ggml-cuda/fattn-common.cuh",
+    "ggml/src/ggml-cuda/fattn-mma-f16.cuh",
+    "ggml/src/ggml-cuda/fattn-vec.cuh",
+    "ggml/src/ggml-cuda/fattn.cu",
+    "ggml/src/ggml-cuda/ggml-cuda.cu",
+    "ggml/src/ggml-cuda/kv-stream.cu",
+    "ggml/src/ggml-cuda/kv-stream.cuh",
+    "ggml/src/ggml-cuda/top-k-mask.cu",
+    "ggml/src/ggml-cuda/vendors/hip.h",
+    "src/CMakeLists.txt",
+    "src/llama-kv-cache.cpp",
+    "src/llama-kv-cache.h",
+    "src/llama-kv-stream.cpp",
+    "src/llama-kv-stream.h"
+   ],
+   "depends_on": {
+    "apply": [],
+    "run": []
+   },
+   "rule_exceptions": [],
+   "module": "kv"
+  },
+  {
+   "id": "llama.cpp/b12681/fattn-vec-skip",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "name": "fattn-vec-skip",
+   "title": "vector attention kernel skips masked rows",
+   "state": "series",
+   "order": 2,
+   "applier": "git_apply",
+   "base": {
+    "kind": "git_commit",
+    "commit": "d141011c25781519123be51019441cd710260cb2",
+    "tag": "b12681"
+   },
+   "switch": {
+    "kind": "env",
+    "name": "LLAMA_FATTN_VEC_SKIP",
+    "on": "1",
+    "default_run": "on",
+    "default_run_why": "on: identical on b12681: its check mode 0 differ over turns 1-34 (boltbeam-runs/port-b126xx-20261124 g7 CHK); on = held replies and draft schedules 57/57 at 256k and 86k (boltbeam-runs/port-b126xx-20261124 g5, g6), all switches off = stock 57/57 (g4)"
+   },
+   "switch_null_why": null,
+   "check": "LLAMA_FATTN_VEC_SKIP_CHECK",
+   "check_needs": [
+    "GGML_CUDA_DISABLE_GRAPHS"
+   ],
+   "marker": "LLAMA_FATTN_VEC_SKIP",
+   "knobs": [
+    "LLAMA_FATTN_VEC_SKIP"
+   ],
+   "output": "identical",
+   "patch": "engines/llama.cpp/b12681/patches/kv.patch",
+   "sha256": "68bea564a97be9d56a48300b8db42f3fc7b33945da44950f92dd54e451ea0da9",
+   "lines": {
+    "added": 1368,
+    "removed": 34
+   },
+   "budget": {
+    "added": 1440,
+    "removed": 34
+   },
+   "files": [
+    "ggml/src/ggml-cuda/fattn-common.cuh",
+    "ggml/src/ggml-cuda/fattn-mma-f16.cuh",
+    "ggml/src/ggml-cuda/fattn-vec.cuh",
+    "ggml/src/ggml-cuda/fattn.cu",
+    "ggml/src/ggml-cuda/ggml-cuda.cu",
+    "ggml/src/ggml-cuda/kv-stream.cu",
+    "ggml/src/ggml-cuda/kv-stream.cuh",
+    "ggml/src/ggml-cuda/top-k-mask.cu",
+    "ggml/src/ggml-cuda/vendors/hip.h",
+    "src/CMakeLists.txt",
+    "src/llama-kv-cache.cpp",
+    "src/llama-kv-cache.h",
+    "src/llama-kv-stream.cpp",
+    "src/llama-kv-stream.h"
+   ],
+   "depends_on": {
+    "apply": [],
+    "run": []
+   },
+   "rule_exceptions": [],
+   "module": "kv"
+  },
+  {
+   "id": "llama.cpp/b12681/kv-stream",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "name": "kv-stream",
+   "title": "KV streaming: attention K/V in pinned host RAM, N cells a layer paged in VRAM",
+   "state": "series",
+   "order": 3,
+   "applier": "git_apply",
+   "base": {
+    "kind": "git_commit",
+    "commit": "d141011c25781519123be51019441cd710260cb2",
+    "tag": "b12681"
+   },
+   "switch": {
+    "kind": "env",
+    "name": "LLAMA_KV_STREAM",
+    "on": "N: cells per layer kept in VRAM (a multiple of 4, >= 4096, below the context)",
+    "default_run": "off",
+    "default_run_why": "off: quality-gated, its output can differ from stock; a consumer sets it only where its plan spends the memory it frees (b12681: its check mode ok in boltbeam-runs/port-b126xx-20261124 g7 CHK; gate evidence carried from b12521: boltbeam-runs/mods-modules-20261118 (ab-kv2); boltbeam-runs/kv-stream-20261118/b12521 (ident, zero128); boltbeam-runs/rental-20261118/out (kvs11, kvs13, kvs14, kvs20: measured on 1.0.0, the same patch text); boltbeam-runs/graph-cap-20261119; boltbeam-runs/kvs-align-20261120 (control-block alignment: probe-n52852, probe-n65292, ident128, speed256q))"
+   },
+   "switch_null_why": null,
+   "check": "LLAMA_KV_STREAM_CHECK",
+   "check_needs": [
+    "LLAMA_KV_STREAM"
+   ],
+   "marker": "LLAMA_KV_STREAM",
+   "knobs": [
+    "LLAMA_KV_STREAM"
+   ],
+   "output": "quality-gated",
+   "patch": "engines/llama.cpp/b12681/patches/kv.patch",
+   "sha256": "68bea564a97be9d56a48300b8db42f3fc7b33945da44950f92dd54e451ea0da9",
+   "lines": {
+    "added": 1368,
+    "removed": 34
+   },
+   "budget": {
+    "added": 1440,
+    "removed": 34
+   },
+   "files": [
+    "ggml/src/ggml-cuda/fattn-common.cuh",
+    "ggml/src/ggml-cuda/fattn-mma-f16.cuh",
+    "ggml/src/ggml-cuda/fattn-vec.cuh",
+    "ggml/src/ggml-cuda/fattn.cu",
+    "ggml/src/ggml-cuda/ggml-cuda.cu",
+    "ggml/src/ggml-cuda/kv-stream.cu",
+    "ggml/src/ggml-cuda/kv-stream.cuh",
+    "ggml/src/ggml-cuda/top-k-mask.cu",
+    "ggml/src/ggml-cuda/vendors/hip.h",
+    "src/CMakeLists.txt",
+    "src/llama-kv-cache.cpp",
+    "src/llama-kv-cache.h",
+    "src/llama-kv-stream.cpp",
+    "src/llama-kv-stream.h"
+   ],
+   "depends_on": {
+    "apply": [],
+    "run": [
+     "sparse-direct"
+    ]
+   },
+   "rule_exceptions": [],
+   "module": "kv"
+  },
+  {
+   "id": "llama.cpp/b12681/sparse-split",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "name": "sparse-split",
+   "title": "sparse mask build and index compaction split over blocks (rows < SMs)",
+   "state": "series",
+   "order": 4,
+   "applier": "git_apply",
+   "base": {
+    "kind": "git_commit",
+    "commit": "d141011c25781519123be51019441cd710260cb2",
+    "tag": "b12681"
+   },
+   "switch": {
+    "kind": "env",
+    "name": "LLAMA_SPARSE_SPLIT",
+    "on": "1",
+    "default_run": "on",
+    "default_run_why": "on: identical on b12681: its check mode 0 differ over turns 1-34 (boltbeam-runs/port-b126xx-20261124 g7 CHK); on = held replies and draft schedules 57/57 at 256k and 86k (boltbeam-runs/port-b126xx-20261124 g5, g6), all switches off = stock 57/57 (g4)"
+   },
+   "switch_null_why": null,
+   "check": "LLAMA_SPARSE_SPLIT_CHECK",
+   "check_needs": [
+    "GGML_CUDA_DISABLE_GRAPHS"
+   ],
+   "marker": "LLAMA_SPARSE_SPLIT",
+   "knobs": [
+    "LLAMA_SPARSE_SPLIT"
+   ],
+   "output": "identical",
+   "patch": "engines/llama.cpp/b12681/patches/kv.patch",
+   "sha256": "68bea564a97be9d56a48300b8db42f3fc7b33945da44950f92dd54e451ea0da9",
+   "lines": {
+    "added": 1368,
+    "removed": 34
+   },
+   "budget": {
+    "added": 1440,
+    "removed": 34
+   },
+   "files": [
+    "ggml/src/ggml-cuda/fattn-common.cuh",
+    "ggml/src/ggml-cuda/fattn-mma-f16.cuh",
+    "ggml/src/ggml-cuda/fattn-vec.cuh",
+    "ggml/src/ggml-cuda/fattn.cu",
+    "ggml/src/ggml-cuda/ggml-cuda.cu",
+    "ggml/src/ggml-cuda/kv-stream.cu",
+    "ggml/src/ggml-cuda/kv-stream.cuh",
+    "ggml/src/ggml-cuda/top-k-mask.cu",
+    "ggml/src/ggml-cuda/vendors/hip.h",
+    "src/CMakeLists.txt",
+    "src/llama-kv-cache.cpp",
+    "src/llama-kv-cache.h",
+    "src/llama-kv-stream.cpp",
+    "src/llama-kv-stream.h"
+   ],
+   "depends_on": {
+    "apply": [],
+    "run": []
+   },
+   "rule_exceptions": [],
+   "module": "kv"
+  },
+  {
+   "id": "llama.cpp/b12681/kv-pad-pow2",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "name": "kv-pad-pow2",
+   "title": "decode ubatches pad n_kv to a power of two (graph changes every 2,048 cells)",
+   "state": "series",
+   "order": 5,
+   "applier": "git_apply",
+   "base": {
+    "kind": "git_commit",
+    "commit": "d141011c25781519123be51019441cd710260cb2",
+    "tag": "b12681"
+   },
+   "switch": {
+    "kind": "env",
+    "name": "LLAMA_KV_PAD_POW2",
+    "on": "1",
+    "default_run": "off",
+    "default_run_why": "off: the host-idle row ships off by default (commit f013df8, \"each off by default\"); no proof on b12681 (in no arm of the port runs); evidence carried from b12521: boltbeam-runs/hostidle-patches-20261122"
+   },
+   "switch_null_why": null,
+   "check": null,
+   "check_needs": [],
+   "marker": "LLAMA_KV_PAD_POW2",
+   "knobs": [
+    "LLAMA_KV_PAD_POW2"
+   ],
+   "output": "identical",
+   "patch": "engines/llama.cpp/b12681/patches/kv.patch",
+   "sha256": "68bea564a97be9d56a48300b8db42f3fc7b33945da44950f92dd54e451ea0da9",
+   "lines": {
+    "added": 1368,
+    "removed": 34
+   },
+   "budget": {
+    "added": 1440,
+    "removed": 34
+   },
+   "files": [
+    "ggml/src/ggml-cuda/fattn-common.cuh",
+    "ggml/src/ggml-cuda/fattn-mma-f16.cuh",
+    "ggml/src/ggml-cuda/fattn-vec.cuh",
+    "ggml/src/ggml-cuda/fattn.cu",
+    "ggml/src/ggml-cuda/ggml-cuda.cu",
+    "ggml/src/ggml-cuda/kv-stream.cu",
+    "ggml/src/ggml-cuda/kv-stream.cuh",
+    "ggml/src/ggml-cuda/top-k-mask.cu",
+    "ggml/src/ggml-cuda/vendors/hip.h",
+    "src/CMakeLists.txt",
+    "src/llama-kv-cache.cpp",
+    "src/llama-kv-cache.h",
+    "src/llama-kv-stream.cpp",
+    "src/llama-kv-stream.h"
+   ],
+   "depends_on": {
+    "apply": [],
+    "run": []
+   },
+   "rule_exceptions": [
+    "check"
+   ],
+   "module": "kv"
+  },
+  {
+   "id": "llama.cpp/b12681/idx-pooled",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "name": "idx-pooled",
+   "title": "indexer cache keeps pooled keys only",
+   "state": "series",
+   "order": 6,
+   "applier": "git_apply",
+   "base": {
+    "kind": "git_commit",
+    "commit": "d141011c25781519123be51019441cd710260cb2",
+    "tag": "b12681"
+   },
+   "switch": {
+    "kind": "env",
+    "name": "LLAMA_IDX_POOLED",
+    "on": "1",
+    "default_run": "on",
+    "default_run_why": "on: identical on b12681: its check mode 0 differ over turns 1-34 (boltbeam-runs/port-b126xx-20261124 g7 CHK) (ring reads verified); on = held replies and draft schedules 57/57 at 256k and 86k (boltbeam-runs/port-b126xx-20261124 g5, g6), all switches off = stock 57/57 (g4)"
+   },
+   "switch_null_why": null,
+   "check": "LLAMA_IDX_POOLED_CHECK",
+   "check_needs": [],
+   "marker": "LLAMA_IDX_POOLED",
+   "knobs": [
+    "LLAMA_IDX_POOLED"
+   ],
+   "output": "identical",
+   "patch": "engines/llama.cpp/b12681/patches/indexer.patch",
+   "sha256": "135ce82a04e201d7d1f40aefd3fdfb018e7c73697dad487156438cc515bfb7df",
+   "lines": {
+    "added": 1433,
+    "removed": 79
+   },
+   "budget": {
+    "added": 1510,
+    "removed": 79
+   },
+   "files": [
+    "ggml/src/ggml-cpu/ops.cpp",
+    "ggml/src/ggml-cuda/lightning-indexer.cu",
+    "ggml/src/ggml-cuda/top-k.cu",
+    "ggml/src/ggml.c",
+    "src/llama-context.cpp",
+    "src/llama-memory-hybrid-idx.cpp",
+    "src/llama-memory-hybrid-idx.h",
+    "src/llama-model.cpp",
+    "src/models/qwen4exp.cpp"
+   ],
+   "depends_on": {
+    "apply": [],
+    "run": []
+   },
+   "rule_exceptions": [],
+   "module": "indexer"
+  },
+  {
+   "id": "llama.cpp/b12681/idx-inplace",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "name": "idx-inplace",
+   "title": "indexer scores pooled q8_0 keys in place",
+   "state": "series",
+   "order": 7,
+   "applier": "git_apply",
+   "base": {
+    "kind": "git_commit",
+    "commit": "d141011c25781519123be51019441cd710260cb2",
+    "tag": "b12681"
+   },
+   "switch": {
+    "kind": "env",
+    "name": "LLAMA_IDX_INPLACE",
+    "on": "1",
+    "default_run": "on",
+    "default_run_why": "on: identical on b12681: its check mode 0 differ over turns 1-34 (boltbeam-runs/port-b126xx-20261124 g7 CHK); on = held replies and draft schedules 57/57 at 256k and 86k (boltbeam-runs/port-b126xx-20261124 g5, g6), all switches off = stock 57/57 (g4)"
+   },
+   "switch_null_why": null,
+   "check": "LLAMA_IDX_INPLACE_CHECK",
+   "check_needs": [
+    "GGML_CUDA_DISABLE_GRAPHS"
+   ],
+   "marker": "LLAMA_IDX_INPLACE",
+   "knobs": [
+    "LLAMA_IDX_INPLACE"
+   ],
+   "output": "identical",
+   "patch": "engines/llama.cpp/b12681/patches/indexer.patch",
+   "sha256": "135ce82a04e201d7d1f40aefd3fdfb018e7c73697dad487156438cc515bfb7df",
+   "lines": {
+    "added": 1433,
+    "removed": 79
+   },
+   "budget": {
+    "added": 1510,
+    "removed": 79
+   },
+   "files": [
+    "ggml/src/ggml-cpu/ops.cpp",
+    "ggml/src/ggml-cuda/lightning-indexer.cu",
+    "ggml/src/ggml-cuda/top-k.cu",
+    "ggml/src/ggml.c",
+    "src/llama-context.cpp",
+    "src/llama-memory-hybrid-idx.cpp",
+    "src/llama-memory-hybrid-idx.h",
+    "src/llama-model.cpp",
+    "src/models/qwen4exp.cpp"
+   ],
+   "depends_on": {
+    "apply": [],
+    "run": [
+     "idx-pooled"
+    ]
+   },
+   "rule_exceptions": [],
+   "module": "indexer"
+  },
+  {
+   "id": "llama.cpp/b12681/topk-fused",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "name": "topk-fused",
+   "title": "radix top-k of a few rows in one launch",
+   "state": "series",
+   "order": 8,
+   "applier": "git_apply",
+   "base": {
+    "kind": "git_commit",
+    "commit": "d141011c25781519123be51019441cd710260cb2",
+    "tag": "b12681"
+   },
+   "switch": {
+    "kind": "env",
+    "name": "LLAMA_TOPK_FUSED",
+    "on": "1",
+    "default_run": "on",
+    "default_run_why": "on: identical on b12681: its check mode 0 differ over turns 1-34 (boltbeam-runs/port-b126xx-20261124 g7 CHK); on = held replies and draft schedules 57/57 at 256k and 86k (boltbeam-runs/port-b126xx-20261124 g5, g6), all switches off = stock 57/57 (g4)"
+   },
+   "switch_null_why": null,
+   "check": "LLAMA_TOPK_FUSED_CHECK",
+   "check_needs": [
+    "GGML_CUDA_DISABLE_GRAPHS"
+   ],
+   "marker": "LLAMA_TOPK_FUSED",
+   "knobs": [
+    "LLAMA_TOPK_FUSED",
+    "GGML_CUDA_PDL"
+   ],
+   "output": "identical",
+   "patch": "engines/llama.cpp/b12681/patches/indexer.patch",
+   "sha256": "135ce82a04e201d7d1f40aefd3fdfb018e7c73697dad487156438cc515bfb7df",
+   "lines": {
+    "added": 1433,
+    "removed": 79
+   },
+   "budget": {
+    "added": 1510,
+    "removed": 79
+   },
+   "files": [
+    "ggml/src/ggml-cpu/ops.cpp",
+    "ggml/src/ggml-cuda/lightning-indexer.cu",
+    "ggml/src/ggml-cuda/top-k.cu",
+    "ggml/src/ggml.c",
+    "src/llama-context.cpp",
+    "src/llama-memory-hybrid-idx.cpp",
+    "src/llama-memory-hybrid-idx.h",
+    "src/llama-model.cpp",
+    "src/models/qwen4exp.cpp"
+   ],
+   "depends_on": {
+    "apply": [],
+    "run": []
+   },
+   "rule_exceptions": [],
+   "module": "indexer"
+  },
+  {
+   "id": "llama.cpp/b12681/idx-keys",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "name": "idx-keys",
+   "title": "indexer scores one key a thread for every decode token",
+   "state": "series",
+   "order": 9,
+   "applier": "git_apply",
+   "base": {
+    "kind": "git_commit",
+    "commit": "d141011c25781519123be51019441cd710260cb2",
+    "tag": "b12681"
+   },
+   "switch": {
+    "kind": "env",
+    "name": "LLAMA_IDX_KEYS",
+    "on": "1",
+    "default_run": "on",
+    "default_run_why": "on: identical on b12681: its check mode 0 differ over turns 1-34 (boltbeam-runs/port-b126xx-20261124 g7 CHK); on = held replies and draft schedules 57/57 at 256k and 86k (boltbeam-runs/port-b126xx-20261124 g5, g6), all switches off = stock 57/57 (g4)"
+   },
+   "switch_null_why": null,
+   "check": "LLAMA_IDX_KEYS_CHECK",
+   "check_needs": [
+    "GGML_CUDA_DISABLE_GRAPHS"
+   ],
+   "marker": "LLAMA_IDX_KEYS",
+   "knobs": [
+    "LLAMA_IDX_KEYS",
+    "GGML_CUDA_PDL"
+   ],
+   "output": "identical",
+   "patch": "engines/llama.cpp/b12681/patches/indexer.patch",
+   "sha256": "135ce82a04e201d7d1f40aefd3fdfb018e7c73697dad487156438cc515bfb7df",
+   "lines": {
+    "added": 1433,
+    "removed": 79
+   },
+   "budget": {
+    "added": 1510,
+    "removed": 79
+   },
+   "files": [
+    "ggml/src/ggml-cpu/ops.cpp",
+    "ggml/src/ggml-cuda/lightning-indexer.cu",
+    "ggml/src/ggml-cuda/top-k.cu",
+    "ggml/src/ggml.c",
+    "src/llama-context.cpp",
+    "src/llama-memory-hybrid-idx.cpp",
+    "src/llama-memory-hybrid-idx.h",
+    "src/llama-model.cpp",
+    "src/models/qwen4exp.cpp"
+   ],
+   "depends_on": {
+    "apply": [],
+    "run": [
+     "idx-inplace"
+    ]
+   },
+   "rule_exceptions": [],
+   "module": "indexer"
+  },
+  {
+   "id": "llama.cpp/b12681/topk-rowhist",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "name": "topk-rowhist",
+   "title": "fused radix top-k sums each pass's row histogram with atomics",
+   "state": "series",
+   "order": 10,
+   "applier": "git_apply",
+   "base": {
+    "kind": "git_commit",
+    "commit": "d141011c25781519123be51019441cd710260cb2",
+    "tag": "b12681"
+   },
+   "switch": {
+    "kind": "env",
+    "name": "LLAMA_TOPK_ROWHIST",
+    "on": "1",
+    "default_run": "on",
+    "default_run_why": "on: identical on b12681: checked through the topk-fused comparison with its check on (boltbeam-runs/port-b126xx-20261124 g7 CHK); on = held replies and draft schedules 57/57 at 256k and 86k (boltbeam-runs/port-b126xx-20261124 g5, g6), all switches off = stock 57/57 (g4)"
+   },
+   "switch_null_why": null,
+   "check": "LLAMA_TOPK_ROWHIST_CHECK",
+   "check_needs": [
+    "GGML_CUDA_DISABLE_GRAPHS"
+   ],
+   "marker": "LLAMA_TOPK_ROWHIST",
+   "knobs": [
+    "LLAMA_TOPK_ROWHIST",
+    "GGML_CUDA_PDL"
+   ],
+   "output": "identical",
+   "patch": "engines/llama.cpp/b12681/patches/indexer.patch",
+   "sha256": "135ce82a04e201d7d1f40aefd3fdfb018e7c73697dad487156438cc515bfb7df",
+   "lines": {
+    "added": 1433,
+    "removed": 79
+   },
+   "budget": {
+    "added": 1510,
+    "removed": 79
+   },
+   "files": [
+    "ggml/src/ggml-cpu/ops.cpp",
+    "ggml/src/ggml-cuda/lightning-indexer.cu",
+    "ggml/src/ggml-cuda/top-k.cu",
+    "ggml/src/ggml.c",
+    "src/llama-context.cpp",
+    "src/llama-memory-hybrid-idx.cpp",
+    "src/llama-memory-hybrid-idx.h",
+    "src/llama-model.cpp",
+    "src/models/qwen4exp.cpp"
+   ],
+   "depends_on": {
+    "apply": [],
+    "run": [
+     "topk-fused"
+    ]
+   },
+   "rule_exceptions": [],
+   "module": "indexer"
+  },
+  {
+   "id": "llama.cpp/b12681/kpool-input-device",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "name": "kpool-input-device",
+   "title": "k-pool inputs live on the device",
+   "state": "series",
+   "order": 11,
+   "applier": "git_apply",
+   "base": {
+    "kind": "git_commit",
+    "commit": "d141011c25781519123be51019441cd710260cb2",
+    "tag": "b12681"
+   },
+   "switch": {
+    "kind": "env",
+    "name": "LLAMA_KPOOL_INPUT_DEVICE",
+    "on": "1",
+    "default_run": "on",
+    "default_run_why": "on: identical on b12681: LLAMA_KPOOL_INPUT_CHECK ok on 137 reports over the full session; port line = with it = held 57/57 (boltbeam-runs/port-gap-20261124 chk-c86016-m2-full, id2-c86016-m2-full)"
+   },
+   "switch_null_why": null,
+   "check": "LLAMA_KPOOL_INPUT_CHECK",
+   "check_needs": [],
+   "marker": "LLAMA_KPOOL_INPUT_DEVICE",
+   "knobs": [
+    "LLAMA_KPOOL_INPUT_DEVICE"
+   ],
+   "output": "identical",
+   "patch": "engines/llama.cpp/b12681/patches/indexer.patch",
+   "sha256": "135ce82a04e201d7d1f40aefd3fdfb018e7c73697dad487156438cc515bfb7df",
+   "lines": {
+    "added": 1433,
+    "removed": 79
+   },
+   "budget": {
+    "added": 1510,
+    "removed": 79
+   },
+   "files": [
+    "ggml/src/ggml-cpu/ops.cpp",
+    "ggml/src/ggml-cuda/lightning-indexer.cu",
+    "ggml/src/ggml-cuda/top-k.cu",
+    "ggml/src/ggml.c",
+    "src/llama-context.cpp",
+    "src/llama-memory-hybrid-idx.cpp",
+    "src/llama-memory-hybrid-idx.h",
+    "src/llama-model.cpp",
+    "src/models/qwen4exp.cpp"
+   ],
+   "depends_on": {
+    "apply": [],
+    "run": []
+   },
+   "rule_exceptions": [],
+   "module": "indexer"
+  },
+  {
+   "id": "llama.cpp/b12681/kpool-mask-range",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "name": "kpool-mask-range",
+   "title": "indexer pool mask as each token's visible range, not a dense F16 mask",
+   "state": "series",
+   "order": 12,
+   "applier": "git_apply",
+   "base": {
+    "kind": "git_commit",
+    "commit": "d141011c25781519123be51019441cd710260cb2",
+    "tag": "b12681"
+   },
+   "switch": {
+    "kind": "env",
+    "name": "LLAMA_KPOOL_MASK_RANGE",
+    "on": "1",
+    "default_run": "on",
+    "default_run_why": "on: identical on b12681: LLAMA_KPOOL_MASK_RANGE_CHECK 0 F16 values differ on 19 reports over the full session; port line = with it = held 57/57 (boltbeam-runs/port-gap-20261124 chk-c86016-m2-full, id2-c86016-m2-full)"
+   },
+   "switch_null_why": null,
+   "check": "LLAMA_KPOOL_MASK_RANGE_CHECK",
+   "check_needs": [
+    "GGML_CUDA_DISABLE_GRAPHS"
+   ],
+   "marker": "LLAMA_KPOOL_MASK_RANGE",
+   "knobs": [
+    "LLAMA_KPOOL_MASK_RANGE"
+   ],
+   "output": "identical",
+   "patch": "engines/llama.cpp/b12681/patches/indexer.patch",
+   "sha256": "135ce82a04e201d7d1f40aefd3fdfb018e7c73697dad487156438cc515bfb7df",
+   "lines": {
+    "added": 1433,
+    "removed": 79
+   },
+   "budget": {
+    "added": 1510,
+    "removed": 79
+   },
+   "files": [
+    "ggml/src/ggml-cpu/ops.cpp",
+    "ggml/src/ggml-cuda/lightning-indexer.cu",
+    "ggml/src/ggml-cuda/top-k.cu",
+    "ggml/src/ggml.c",
+    "src/llama-context.cpp",
+    "src/llama-memory-hybrid-idx.cpp",
+    "src/llama-memory-hybrid-idx.h",
+    "src/llama-model.cpp",
+    "src/models/qwen4exp.cpp"
+   ],
+   "depends_on": {
+    "apply": [],
+    "run": []
+   },
+   "rule_exceptions": [],
+   "module": "indexer"
+  },
+  {
+   "id": "llama.cpp/b12681/kpool-pad-pow2",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "name": "kpool-pad-pow2",
+   "title": "decode ubatches pad the k-pool list like kv-pad-pow2 pads n_kv",
+   "state": "series",
+   "order": 13,
+   "applier": "git_apply",
+   "base": {
+    "kind": "git_commit",
+    "commit": "d141011c25781519123be51019441cd710260cb2",
+    "tag": "b12681"
+   },
+   "switch": {
+    "kind": "env",
+    "name": "LLAMA_KPOOL_PAD_POW2",
+    "on": "1",
+    "default_run": "off",
+    "default_run_why": "off: the host-idle row ships off by default (commit f013df8, \"each off by default\"); carried with its switch off, never run on b12681 (boltbeam-runs/port-gap-20261124)"
+   },
+   "switch_null_why": null,
+   "check": null,
+   "check_needs": [],
+   "marker": "LLAMA_KPOOL_PAD_POW2",
+   "knobs": [
+    "LLAMA_KPOOL_PAD_POW2"
+   ],
+   "output": "identical",
+   "patch": "engines/llama.cpp/b12681/patches/indexer.patch",
+   "sha256": "135ce82a04e201d7d1f40aefd3fdfb018e7c73697dad487156438cc515bfb7df",
+   "lines": {
+    "added": 1433,
+    "removed": 79
+   },
+   "budget": {
+    "added": 1510,
+    "removed": 79
+   },
+   "files": [
+    "ggml/src/ggml-cpu/ops.cpp",
+    "ggml/src/ggml-cuda/lightning-indexer.cu",
+    "ggml/src/ggml-cuda/top-k.cu",
+    "ggml/src/ggml.c",
+    "src/llama-context.cpp",
+    "src/llama-memory-hybrid-idx.cpp",
+    "src/llama-memory-hybrid-idx.h",
+    "src/llama-model.cpp",
+    "src/models/qwen4exp.cpp"
+   ],
+   "depends_on": {
+    "apply": [],
+    "run": [
+     "kv-pad-pow2"
+    ]
+   },
+   "rule_exceptions": [
+    "check"
+   ],
+   "module": "indexer"
+  },
+  {
+   "id": "llama.cpp/b12681/kpool-async-upload",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "name": "kpool-async-upload",
+   "title": "k-pool device rows upload on the compute stream, no host sync",
+   "state": "series",
+   "order": 14,
+   "applier": "git_apply",
+   "base": {
+    "kind": "git_commit",
+    "commit": "d141011c25781519123be51019441cd710260cb2",
+    "tag": "b12681"
+   },
+   "switch": {
+    "kind": "env",
+    "name": "LLAMA_KPOOL_ASYNC_UPLOAD",
+    "on": "1",
+    "default_run": "off",
+    "default_run_why": "off: the host-idle row ships off by default (commit f013df8, \"each off by default\"); b12681: covered by LLAMA_KPOOL_INPUT_CHECK and varied with the k-pool rows (boltbeam-runs/port-gap-20261124 id2-c86016-m2-full)"
+   },
+   "switch_null_why": null,
+   "check": null,
+   "check_needs": [],
+   "marker": "LLAMA_KPOOL_ASYNC_UPLOAD",
+   "knobs": [
+    "LLAMA_KPOOL_ASYNC_UPLOAD"
+   ],
+   "output": "identical",
+   "patch": "engines/llama.cpp/b12681/patches/indexer.patch",
+   "sha256": "135ce82a04e201d7d1f40aefd3fdfb018e7c73697dad487156438cc515bfb7df",
+   "lines": {
+    "added": 1433,
+    "removed": 79
+   },
+   "budget": {
+    "added": 1510,
+    "removed": 79
+   },
+   "files": [
+    "ggml/src/ggml-cpu/ops.cpp",
+    "ggml/src/ggml-cuda/lightning-indexer.cu",
+    "ggml/src/ggml-cuda/top-k.cu",
+    "ggml/src/ggml.c",
+    "src/llama-context.cpp",
+    "src/llama-memory-hybrid-idx.cpp",
+    "src/llama-memory-hybrid-idx.h",
+    "src/llama-model.cpp",
+    "src/models/qwen4exp.cpp"
+   ],
+   "depends_on": {
+    "apply": [],
+    "run": [
+     "kpool-input-device"
+    ]
+   },
+   "rule_exceptions": [
+    "check"
+   ],
+   "module": "indexer"
+  },
+  {
+   "id": "llama.cpp/b12681/ext-kernels",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "name": "ext-kernels",
+   "title": "external kernel hook",
+   "state": "series",
+   "order": 15,
+   "applier": "git_apply",
+   "base": {
+    "kind": "git_commit",
+    "commit": "d141011c25781519123be51019441cd710260cb2",
+    "tag": "b12681"
+   },
+   "switch": {
+    "kind": "env",
+    "name": "GGML_CUDA_EXT_KERNELS",
+    "on": "/path/manifest.json",
+    "default_run": "on",
+    "default_run_why": "on: identical on b12681: GGML_CUDA_EXT_KERNELS_CHECK 0 differ for every entry that fired (boltbeam-runs/port-b126xx-20261124 g7 CHK); on = held replies and draft schedules 57/57 at 256k and 86k (boltbeam-runs/port-b126xx-20261124 g5, g6), all switches off = stock 57/57 (g4)"
+   },
+   "switch_null_why": null,
+   "check": "GGML_CUDA_EXT_KERNELS_CHECK",
+   "check_needs": [
+    "GGML_CUDA_DISABLE_GRAPHS"
+   ],
+   "marker": "GGML_CUDA_EXT_KERNELS",
+   "knobs": [
+    "GGML_CUDA_EXT_KERNELS",
+    "GGML_CUDA_PDL"
+   ],
+   "output": "identical",
+   "patch": "engines/llama.cpp/b12681/patches/kernels.patch",
+   "sha256": "80142ed33becbb8f77f32755da053f9c8ae41ecd27983477102cffa54a80f456",
+   "lines": {
+    "added": 1394,
+    "removed": 37
+   },
+   "budget": {
+    "added": 1470,
+    "removed": 37
+   },
+   "files": [
+    "ggml/src/ggml-cuda/CMakeLists.txt",
+    "ggml/src/ggml-cuda/concat.cu",
+    "ggml/src/ggml-cuda/cpy.cu",
+    "ggml/src/ggml-cuda/ext-kernels.cpp",
+    "ggml/src/ggml-cuda/ext-src1q.cuh",
+    "ggml/src/ggml-cuda/ggml-cuda.cu",
+    "ggml/src/ggml-cuda/mmq-few.cu",
+    "ggml/src/ggml-cuda/mmvq.cu",
+    "ggml/src/ggml-cuda/vendors/hip.h"
+   ],
+   "depends_on": {
+    "apply": [],
+    "run": []
+   },
+   "rule_exceptions": [],
+   "module": "kernels"
+  },
+  {
+   "id": "llama.cpp/b12681/ext-kernels-window",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "name": "ext-kernels-window",
+   "title": "kernel hook takes a window of nodes: one generated kernel for a region",
+   "state": "series",
+   "order": 16,
+   "applier": "git_apply",
+   "base": {
+    "kind": "git_commit",
+    "commit": "d141011c25781519123be51019441cd710260cb2",
+    "tag": "b12681"
+   },
+   "switch": null,
+   "switch_null_why": "extends ext-kernels (09): engaged by the same GGML_CUDA_EXT_KERNELS when its manifest is a boltbeam.kernel_manifest.v2 with multi-node entries; unset = stock, a v1 manifest = 09's behaviour",
+   "check": null,
+   "check_needs": [],
+   "marker": "GGML_CUDA_EXT_KERNELS_DUMP",
+   "knobs": [
+    "GGML_CUDA_EXT_KERNELS_DUMP",
+    "GGML_CUDA_PDL"
+   ],
+   "output": "identical",
+   "patch": "engines/llama.cpp/b12681/patches/kernels.patch",
+   "sha256": "80142ed33becbb8f77f32755da053f9c8ae41ecd27983477102cffa54a80f456",
+   "lines": {
+    "added": 1394,
+    "removed": 37
+   },
+   "budget": {
+    "added": 1470,
+    "removed": 37
+   },
+   "files": [
+    "ggml/src/ggml-cuda/CMakeLists.txt",
+    "ggml/src/ggml-cuda/concat.cu",
+    "ggml/src/ggml-cuda/cpy.cu",
+    "ggml/src/ggml-cuda/ext-kernels.cpp",
+    "ggml/src/ggml-cuda/ext-src1q.cuh",
+    "ggml/src/ggml-cuda/ggml-cuda.cu",
+    "ggml/src/ggml-cuda/mmq-few.cu",
+    "ggml/src/ggml-cuda/mmvq.cu",
+    "ggml/src/ggml-cuda/vendors/hip.h"
+   ],
+   "depends_on": {
+    "apply": [],
+    "run": [
+     "ext-kernels"
+    ]
+   },
+   "rule_exceptions": [
+    "switch",
+    "check"
+   ],
+   "module": "kernels"
+  },
+  {
+   "id": "llama.cpp/b12681/graph-cap",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "name": "graph-cap",
+   "title": "a context keeps CUDA graph executables for at most K graphs",
+   "state": "series",
+   "order": 17,
+   "applier": "git_apply",
+   "base": {
+    "kind": "git_commit",
+    "commit": "d141011c25781519123be51019441cd710260cb2",
+    "tag": "b12681"
+   },
+   "switch": {
+    "kind": "env",
+    "name": "GGML_CUDA_GRAPH_MAX_KEYS",
+    "on": "2",
+    "default_run": "off",
+    "default_run_why": "off: no proof on b12681 yet: on in both held and on arms, never varied over a full session (boltbeam-runs/port-b126xx-20261124 g1: 3 turns). Missing: a full-session arm off vs on (evidence carried from b12521: boltbeam-runs/graph-cap-20261119)"
+   },
+   "switch_null_why": null,
+   "check": null,
+   "check_needs": [],
+   "marker": "GGML_CUDA_GRAPH_MAX_KEYS",
+   "knobs": [
+    "GGML_CUDA_GRAPH_MAX_KEYS",
+    "GGML_CUDA_GRAPH_STATS"
+   ],
+   "output": "identical",
+   "patch": "engines/llama.cpp/b12681/patches/kernels.patch",
+   "sha256": "80142ed33becbb8f77f32755da053f9c8ae41ecd27983477102cffa54a80f456",
+   "lines": {
+    "added": 1394,
+    "removed": 37
+   },
+   "budget": {
+    "added": 1470,
+    "removed": 37
+   },
+   "files": [
+    "ggml/src/ggml-cuda/CMakeLists.txt",
+    "ggml/src/ggml-cuda/concat.cu",
+    "ggml/src/ggml-cuda/cpy.cu",
+    "ggml/src/ggml-cuda/ext-kernels.cpp",
+    "ggml/src/ggml-cuda/ext-src1q.cuh",
+    "ggml/src/ggml-cuda/ggml-cuda.cu",
+    "ggml/src/ggml-cuda/mmq-few.cu",
+    "ggml/src/ggml-cuda/mmvq.cu",
+    "ggml/src/ggml-cuda/vendors/hip.h"
+   ],
+   "depends_on": {
+    "apply": [],
+    "run": []
+   },
+   "rule_exceptions": [
+    "check"
+   ],
+   "module": "kernels"
+  },
+  {
+   "id": "llama.cpp/b12681/concat-rows",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "name": "concat-rows",
+   "title": "non-contiguous concat: a block takes as many whole rows as fit",
+   "state": "series",
+   "order": 18,
+   "applier": "git_apply",
+   "base": {
+    "kind": "git_commit",
+    "commit": "d141011c25781519123be51019441cd710260cb2",
+    "tag": "b12681"
+   },
+   "switch": {
+    "kind": "env",
+    "name": "GGML_CUDA_CONCAT_ROWS",
+    "on": "1",
+    "default_run": "off",
+    "default_run_why": "off: no proof on b12681 yet: its path never fires on b12681 (check mode on, no line, boltbeam-runs/port-b126xx-20261124 g7 CHK; upstream #31669 made the conv concat contiguous). Missing: a run where it fires, its check 0 differ (evidence carried from b12521: boltbeam-runs/concat-launch-shape-20261120 (ident128/, confirm/; README.md '2026-11-20 7:22-7:29 AM EST' and '7:29-8:06 AM EST'))"
+   },
+   "switch_null_why": null,
+   "check": "GGML_CUDA_CONCAT_ROWS_CHECK",
+   "check_needs": [
+    "GGML_CUDA_DISABLE_GRAPHS"
+   ],
+   "marker": "GGML_CUDA_CONCAT_ROWS",
+   "knobs": [
+    "GGML_CUDA_CONCAT_ROWS"
+   ],
+   "output": "identical",
+   "patch": "engines/llama.cpp/b12681/patches/kernels.patch",
+   "sha256": "80142ed33becbb8f77f32755da053f9c8ae41ecd27983477102cffa54a80f456",
+   "lines": {
+    "added": 1394,
+    "removed": 37
+   },
+   "budget": {
+    "added": 1470,
+    "removed": 37
+   },
+   "files": [
+    "ggml/src/ggml-cuda/CMakeLists.txt",
+    "ggml/src/ggml-cuda/concat.cu",
+    "ggml/src/ggml-cuda/cpy.cu",
+    "ggml/src/ggml-cuda/ext-kernels.cpp",
+    "ggml/src/ggml-cuda/ext-src1q.cuh",
+    "ggml/src/ggml-cuda/ggml-cuda.cu",
+    "ggml/src/ggml-cuda/mmq-few.cu",
+    "ggml/src/ggml-cuda/mmvq.cu",
+    "ggml/src/ggml-cuda/vendors/hip.h"
+   ],
+   "depends_on": {
+    "apply": [],
+    "run": []
+   },
+   "rule_exceptions": [],
+   "module": "kernels"
+  },
+  {
+   "id": "llama.cpp/b12681/graph-cpy-kernel",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "name": "graph-cpy-kernel",
+   "title": "a captured strided copy is a kernel node, so its CUDA graph updates in place",
+   "state": "series",
+   "order": 19,
+   "applier": "git_apply",
+   "base": {
+    "kind": "git_commit",
+    "commit": "d141011c25781519123be51019441cd710260cb2",
+    "tag": "b12681"
+   },
+   "switch": {
+    "kind": "env",
+    "name": "GGML_CUDA_GRAPH_CPY_KERNEL",
+    "on": "1",
+    "default_run": "off",
+    "default_run_why": "off: ships off by default (commit 617b227): no speed gain resolved; no proof on b12681 (in no arm of the port runs); evidence carried from b12521: boltbeam-runs/graph-fix-20261121 (diag/, ident128/, time256k/)"
+   },
+   "switch_null_why": null,
+   "check": null,
+   "check_needs": [],
+   "marker": "GGML_CUDA_GRAPH_CPY_KERNEL",
+   "knobs": [
+    "GGML_CUDA_GRAPH_CPY_KERNEL"
+   ],
+   "output": "identical",
+   "patch": "engines/llama.cpp/b12681/patches/kernels.patch",
+   "sha256": "80142ed33becbb8f77f32755da053f9c8ae41ecd27983477102cffa54a80f456",
+   "lines": {
+    "added": 1394,
+    "removed": 37
+   },
+   "budget": {
+    "added": 1470,
+    "removed": 37
+   },
+   "files": [
+    "ggml/src/ggml-cuda/CMakeLists.txt",
+    "ggml/src/ggml-cuda/concat.cu",
+    "ggml/src/ggml-cuda/cpy.cu",
+    "ggml/src/ggml-cuda/ext-kernels.cpp",
+    "ggml/src/ggml-cuda/ext-src1q.cuh",
+    "ggml/src/ggml-cuda/ggml-cuda.cu",
+    "ggml/src/ggml-cuda/mmq-few.cu",
+    "ggml/src/ggml-cuda/mmvq.cu",
+    "ggml/src/ggml-cuda/vendors/hip.h"
+   ],
+   "depends_on": {
+    "apply": [],
+    "run": []
+   },
+   "rule_exceptions": [
+    "check"
+   ],
+   "module": "kernels"
+  },
+  {
+   "id": "llama.cpp/b12681/pack-scatter",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "name": "pack-scatter",
+   "title": "CUDA proc: one packed upload scattered to several tensors by one kernel",
+   "state": "series",
+   "order": 20,
+   "applier": "git_apply",
+   "base": {
+    "kind": "git_commit",
+    "commit": "d141011c25781519123be51019441cd710260cb2",
+    "tag": "b12681"
+   },
+   "switch": null,
+   "switch_null_why": "an inert proc: unused unless GGML_SCHED_PACK_INPUTS=1 (sched-pack-inputs) calls it",
+   "check": null,
+   "check_needs": [],
+   "marker": "ggml_backend_cuda_pack_scatter",
+   "knobs": [],
+   "output": "identical",
+   "patch": "engines/llama.cpp/b12681/patches/kernels.patch",
+   "sha256": "80142ed33becbb8f77f32755da053f9c8ae41ecd27983477102cffa54a80f456",
+   "lines": {
+    "added": 1394,
+    "removed": 37
+   },
+   "budget": {
+    "added": 1470,
+    "removed": 37
+   },
+   "files": [
+    "ggml/src/ggml-cuda/CMakeLists.txt",
+    "ggml/src/ggml-cuda/concat.cu",
+    "ggml/src/ggml-cuda/cpy.cu",
+    "ggml/src/ggml-cuda/ext-kernels.cpp",
+    "ggml/src/ggml-cuda/ext-src1q.cuh",
+    "ggml/src/ggml-cuda/ggml-cuda.cu",
+    "ggml/src/ggml-cuda/mmq-few.cu",
+    "ggml/src/ggml-cuda/mmvq.cu",
+    "ggml/src/ggml-cuda/vendors/hip.h"
+   ],
+   "depends_on": {
+    "apply": [],
+    "run": []
+   },
+   "rule_exceptions": [
+    "switch",
+    "check"
+   ],
+   "module": "kernels"
+  },
+  {
+   "id": "llama.cpp/b12681/mmq-few-ring2",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "name": "mmq-few-ring2",
+   "title": "few-row MMQ: a 2-stage ring for Q6_K when the grid covers every SM",
+   "state": "series",
+   "order": 21,
+   "applier": "git_apply",
+   "base": {
+    "kind": "git_commit",
+    "commit": "d141011c25781519123be51019441cd710260cb2",
+    "tag": "b12681"
+   },
+   "switch": {
+    "kind": "env",
+    "name": "GGML_CUDA_MMQ_FEW_RING2",
+    "on": "1",
+    "default_run": "on",
+    "default_run_why": "off by default in the engine; on for a consumer: identical (check mode 0 differ, turns 1-6; full session on = off 57/57, boltbeam-runs/exact-patches-20261124 (rta, ii-chk-t1-6, iii-offon-t1-57, iv-trace-*)); measured not slower on one RTX 5090 (compute capability 1200, 170 SMs: default_run_where) in two gated pairs (boltbeam-runs/overnight-pairs-20261125 p2, p3: +6.5 and +7.6 tok/s warm, intervals include 0, the dev session only, timed together with the other exact items). Keyed in the engine to compute capability 1200 (GGML_CUDA_CC_BLACKWELL, exact match), Q6_K, one column group (2-8 tokens), a grid of at least one 16-row tile per SM; any other launch is the stock one",
+    "default_run_where": {
+     "compute_capability": 1200,
+     "sm_count": 170
+    }
+   },
+   "switch_null_why": null,
+   "check": "GGML_CUDA_MMQ_FEW_RING2_CHECK",
+   "check_needs": [
+    "GGML_CUDA_DISABLE_GRAPHS"
+   ],
+   "marker": "GGML_CUDA_MMQ_FEW_RING2",
+   "knobs": [
+    "GGML_CUDA_MMQ_FEW_RING2"
+   ],
+   "output": "identical",
+   "patch": "engines/llama.cpp/b12681/patches/kernels.patch",
+   "sha256": "80142ed33becbb8f77f32755da053f9c8ae41ecd27983477102cffa54a80f456",
+   "lines": {
+    "added": 1394,
+    "removed": 37
+   },
+   "budget": {
+    "added": 1470,
+    "removed": 37
+   },
+   "files": [
+    "ggml/src/ggml-cuda/CMakeLists.txt",
+    "ggml/src/ggml-cuda/concat.cu",
+    "ggml/src/ggml-cuda/cpy.cu",
+    "ggml/src/ggml-cuda/ext-kernels.cpp",
+    "ggml/src/ggml-cuda/ext-src1q.cuh",
+    "ggml/src/ggml-cuda/ggml-cuda.cu",
+    "ggml/src/ggml-cuda/mmq-few.cu",
+    "ggml/src/ggml-cuda/mmvq.cu",
+    "ggml/src/ggml-cuda/vendors/hip.h"
+   ],
+   "depends_on": {
+    "apply": [],
+    "run": []
+   },
+   "rule_exceptions": [],
+   "module": "kernels"
+  },
+  {
+   "id": "llama.cpp/b12681/mmvq-active-warps",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "name": "mmvq-active-warps",
+   "title": "dense MMVQ: launch only the warps that hold K blocks",
+   "state": "series",
+   "order": 22,
+   "applier": "git_apply",
+   "base": {
+    "kind": "git_commit",
+    "commit": "d141011c25781519123be51019441cd710260cb2",
+    "tag": "b12681"
+   },
+   "switch": {
+    "kind": "env",
+    "name": "GGML_CUDA_MMVQ_ACTIVE_WARPS",
+    "on": "1",
+    "default_run": "on",
+    "default_run_why": "off by default in the engine; on for a consumer: identical (check mode 0 differ, turns 1-6; full session on = off 57/57, boltbeam-runs/exact-patches-20261124 (rta, ii-chk-t1-6, iii-offon-t1-57, iv-trace-*)); measured not slower on one RTX 5090 (compute capability 1200, 170 SMs: default_run_where) in two gated pairs (boltbeam-runs/overnight-pairs-20261125 p2, p3: +6.5 and +7.6 tok/s warm, intervals include 0, the dev session only, timed together with the other exact items). Keyed in the engine to compute capability 1200, IQ4_NL or IQ4_XS, 2-4 columns, no ids, 1-3 warps holding K blocks; any other launch is the stock one",
+    "default_run_where": {
+     "compute_capability": 1200,
+     "sm_count": 170
+    }
+   },
+   "switch_null_why": null,
+   "check": "GGML_CUDA_MMVQ_ACTIVE_WARPS_CHECK",
+   "check_needs": [
+    "GGML_CUDA_DISABLE_GRAPHS"
+   ],
+   "marker": "GGML_CUDA_MMVQ_ACTIVE_WARPS",
+   "knobs": [
+    "GGML_CUDA_MMVQ_ACTIVE_WARPS"
+   ],
+   "output": "identical",
+   "patch": "engines/llama.cpp/b12681/patches/kernels.patch",
+   "sha256": "80142ed33becbb8f77f32755da053f9c8ae41ecd27983477102cffa54a80f456",
+   "lines": {
+    "added": 1394,
+    "removed": 37
+   },
+   "budget": {
+    "added": 1470,
+    "removed": 37
+   },
+   "files": [
+    "ggml/src/ggml-cuda/CMakeLists.txt",
+    "ggml/src/ggml-cuda/concat.cu",
+    "ggml/src/ggml-cuda/cpy.cu",
+    "ggml/src/ggml-cuda/ext-kernels.cpp",
+    "ggml/src/ggml-cuda/ext-src1q.cuh",
+    "ggml/src/ggml-cuda/ggml-cuda.cu",
+    "ggml/src/ggml-cuda/mmq-few.cu",
+    "ggml/src/ggml-cuda/mmvq.cu",
+    "ggml/src/ggml-cuda/vendors/hip.h"
+   ],
+   "depends_on": {
+    "apply": [],
+    "run": []
+   },
+   "rule_exceptions": [],
+   "module": "kernels"
+  },
+  {
+   "id": "llama.cpp/b12681/mmvq-moe-row1",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "name": "mmvq-moe-row1",
+   "title": "fused expert gate/up MMVQ: one row a block and a 64-register bound",
+   "state": "series",
+   "order": 23,
+   "applier": "git_apply",
+   "base": {
+    "kind": "git_commit",
+    "commit": "d141011c25781519123be51019441cd710260cb2",
+    "tag": "b12681"
+   },
+   "switch": {
+    "kind": "env",
+    "name": "GGML_CUDA_MMVQ_MOE_ROW1",
+    "on": "1",
+    "default_run": "on",
+    "default_run_why": "off by default in the engine; on for a consumer: identical (check mode 0 differ, turns 1-6; full session on = off 57/57, boltbeam-runs/exact-patches-20261124 (rta, ii-chk-t1-6, iii-offon-t1-57, iv-trace-*)); measured not slower on one RTX 5090 (compute capability 1200, 170 SMs: default_run_where) in two gated pairs (boltbeam-runs/overnight-pairs-20261125 p2, p3: +6.5 and +7.6 tok/s warm, intervals include 0, the dev session only, timed together with the other exact items). Keyed in the engine to compute capability 1200, the fused gate/up launch of IQ2_S, IQ3_XXS or IQ3_S; any other launch is the stock one",
+    "default_run_where": {
+     "compute_capability": 1200,
+     "sm_count": 170
+    }
+   },
+   "switch_null_why": null,
+   "check": "GGML_CUDA_MMVQ_MOE_ROW1_CHECK",
+   "check_needs": [
+    "GGML_CUDA_DISABLE_GRAPHS"
+   ],
+   "marker": "GGML_CUDA_MMVQ_MOE_ROW1",
+   "knobs": [
+    "GGML_CUDA_MMVQ_MOE_ROW1"
+   ],
+   "output": "identical",
+   "patch": "engines/llama.cpp/b12681/patches/kernels.patch",
+   "sha256": "80142ed33becbb8f77f32755da053f9c8ae41ecd27983477102cffa54a80f456",
+   "lines": {
+    "added": 1394,
+    "removed": 37
+   },
+   "budget": {
+    "added": 1470,
+    "removed": 37
+   },
+   "files": [
+    "ggml/src/ggml-cuda/CMakeLists.txt",
+    "ggml/src/ggml-cuda/concat.cu",
+    "ggml/src/ggml-cuda/cpy.cu",
+    "ggml/src/ggml-cuda/ext-kernels.cpp",
+    "ggml/src/ggml-cuda/ext-src1q.cuh",
+    "ggml/src/ggml-cuda/ggml-cuda.cu",
+    "ggml/src/ggml-cuda/mmq-few.cu",
+    "ggml/src/ggml-cuda/mmvq.cu",
+    "ggml/src/ggml-cuda/vendors/hip.h"
+   ],
+   "depends_on": {
+    "apply": [],
+    "run": []
+   },
+   "rule_exceptions": [],
+   "module": "kernels"
+  },
+  {
+   "id": "llama.cpp/b12681/moe-inplace",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "name": "moe-inplace",
+   "title": "prefill reads cached experts in place",
+   "state": "series",
+   "order": 24,
+   "applier": "git_apply",
+   "base": {
+    "kind": "git_commit",
+    "commit": "d141011c25781519123be51019441cd710260cb2",
+    "tag": "b12681"
+   },
+   "switch": {
+    "kind": "env",
+    "name": "LLAMA_MOE_INPLACE",
+    "on": "1",
+    "default_run": "off",
+    "default_run_why": "off: no proof on b12681 yet: its switch was in no arm of the port runs. Missing: an identity arm with it on and its check (evidence carried from b12521: boltbeam-runs/prefill-expert-inplace-20261115; boltbeam-runs/guardrails-20261118 (ab-mods3))"
+   },
+   "switch_null_why": null,
+   "check": "LLAMA_MOE_INPLACE_CHECK",
+   "check_needs": [
+    "GGML_CUDA_DISABLE_GRAPHS"
+   ],
+   "marker": "LLAMA_MOE_INPLACE",
+   "knobs": [
+    "LLAMA_MOE_INPLACE"
+   ],
+   "output": "identical",
+   "patch": "engines/llama.cpp/b12681/patches/experts.patch",
+   "sha256": "2a2dd3f6651ac777e89f79f3bd9d122f93827e49283ff18fa1db6a9893e7a71c",
+   "lines": {
+    "added": 233,
+    "removed": 16
+   },
+   "budget": {
+    "added": 250,
+    "removed": 16
+   },
+   "files": [
+    "common/speculative.cpp",
+    "ggml/src/ggml-cuda/common.cuh",
+    "ggml/src/ggml-cuda/ggml-cuda.cu",
+    "ggml/src/ggml-cuda/mmq.cu",
+    "ggml/src/ggml-cuda/mmq.cuh",
+    "src/llama-context.cpp",
+    "src/llama-context.h",
+    "src/llama-moe-cache.cpp",
+    "src/llama-moe-cache.h"
+   ],
+   "depends_on": {
+    "apply": [],
+    "run": []
+   },
+   "rule_exceptions": [],
+   "module": "experts"
+  },
+  {
+   "id": "llama.cpp/b12681/cublas-shared",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "name": "cublas-shared",
+   "title": "one cuBLAS handle and workspace per device for every context",
+   "state": "series",
+   "order": 25,
+   "applier": "git_apply",
+   "base": {
+    "kind": "git_commit",
+    "commit": "d141011c25781519123be51019441cd710260cb2",
+    "tag": "b12681"
+   },
+   "switch": {
+    "kind": "env",
+    "name": "LLAMA_CUBLAS_SHARED",
+    "on": "1",
+    "default_run": "on",
+    "default_run_why": "on: identical on b12681: no check mode; varied in the full-session identity arms (on = held replies and draft schedules 57/57 at 256k and 86k (boltbeam-runs/port-b126xx-20261124 g5, g6), all switches off = stock 57/57 (g4)); its log line shows it ran"
+   },
+   "switch_null_why": null,
+   "check": null,
+   "check_needs": [],
+   "marker": "LLAMA_CUBLAS_SHARED",
+   "knobs": [
+    "LLAMA_CUBLAS_SHARED"
+   ],
+   "output": "identical",
+   "patch": "engines/llama.cpp/b12681/patches/experts.patch",
+   "sha256": "2a2dd3f6651ac777e89f79f3bd9d122f93827e49283ff18fa1db6a9893e7a71c",
+   "lines": {
+    "added": 233,
+    "removed": 16
+   },
+   "budget": {
+    "added": 250,
+    "removed": 16
+   },
+   "files": [
+    "common/speculative.cpp",
+    "ggml/src/ggml-cuda/common.cuh",
+    "ggml/src/ggml-cuda/ggml-cuda.cu",
+    "ggml/src/ggml-cuda/mmq.cu",
+    "ggml/src/ggml-cuda/mmq.cuh",
+    "src/llama-context.cpp",
+    "src/llama-context.h",
+    "src/llama-moe-cache.cpp",
+    "src/llama-moe-cache.h"
+   ],
+   "depends_on": {
+    "apply": [],
+    "run": []
+   },
+   "rule_exceptions": [
+    "check"
+   ],
+   "module": "experts"
+  },
+  {
+   "id": "llama.cpp/b12681/draft-route-count",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "name": "draft-route-count",
+   "title": "diagnostic: count the experts the draft's router picks",
+   "state": "series",
+   "order": 26,
+   "applier": "git_apply",
+   "base": {
+    "kind": "git_commit",
+    "commit": "d141011c25781519123be51019441cd710260cb2",
+    "tag": "b12681"
+   },
+   "switch": {
+    "kind": "env",
+    "name": "LLAMA_DRAFT_ROUTE_COUNT",
+    "on": "a file path",
+    "default_run": "off",
+    "default_run_why": "off: no proof on b12681 yet: its switch was in no arm of the port runs. Missing: an identity arm with it on (evidence carried from b12521: boltbeam-runs/conversation-server-design-20261117 (S2a: ID0, RC; P7a: HA0); boltbeam-runs/guardrails-20261118 (ab-mods3))"
+   },
+   "switch_null_why": null,
+   "check": null,
+   "check_needs": [],
+   "marker": "LLAMA_DRAFT_ROUTE_COUNT",
+   "knobs": [
+    "LLAMA_DRAFT_ROUTE_COUNT"
+   ],
+   "output": "identical",
+   "patch": "engines/llama.cpp/b12681/patches/experts.patch",
+   "sha256": "2a2dd3f6651ac777e89f79f3bd9d122f93827e49283ff18fa1db6a9893e7a71c",
+   "lines": {
+    "added": 233,
+    "removed": 16
+   },
+   "budget": {
+    "added": 250,
+    "removed": 16
+   },
+   "files": [
+    "common/speculative.cpp",
+    "ggml/src/ggml-cuda/common.cuh",
+    "ggml/src/ggml-cuda/ggml-cuda.cu",
+    "ggml/src/ggml-cuda/mmq.cu",
+    "ggml/src/ggml-cuda/mmq.cuh",
+    "src/llama-context.cpp",
+    "src/llama-context.h",
+    "src/llama-moe-cache.cpp",
+    "src/llama-moe-cache.h"
+   ],
+   "depends_on": {
+    "apply": [],
+    "run": []
+   },
+   "rule_exceptions": [
+    "check"
+   ],
+   "module": "experts"
+  },
+  {
+   "id": "llama.cpp/b12681/mtp-share-head",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "name": "mtp-share-head",
+   "title": "draft head reads the target's output projection",
+   "state": "series",
+   "order": 27,
+   "applier": "git_apply",
+   "base": {
+    "kind": "git_commit",
+    "commit": "d141011c25781519123be51019441cd710260cb2",
+    "tag": "b12681"
+   },
+   "switch": {
+    "kind": "env",
+    "name": "LLAMA_MTP_SHARE_HEAD",
+    "on": "1",
+    "default_run": "off",
+    "default_run_why": "off: quality-gated, the draft's proposals can differ; a consumer sets it only where its plan needs the memory (b12681: never varied over a full session; gate evidence carried from b12521: boltbeam-runs/quality-gate-x16-20261114 (dgate.out), stack-margin-20261114; boltbeam-runs/guardrails-20261118 (ab-xcheck, ab-screen2); boltbeam-runs/pending-row-fix-20261120 (det/, ident128/, confirm/); boltbeam-runs/reply-determinism-20261120)"
+   },
+   "switch_null_why": null,
+   "check": null,
+   "check_needs": [],
+   "marker": "LLAMA_MTP_SHARE_HEAD",
+   "knobs": [
+    "LLAMA_MTP_SHARE_HEAD"
+   ],
+   "output": "quality-gated",
+   "patch": "engines/llama.cpp/b12681/patches/state.patch",
+   "sha256": "05387ff7a37a5f2d9d08f9228230e8040d522417f47fb826902a9fc38705b616",
+   "lines": {
+    "added": 222,
+    "removed": 4
+   },
+   "budget": {
+    "added": 240,
+    "removed": 4
+   },
+   "files": [
+    "common/speculative.cpp",
+    "src/llama-context.cpp",
+    "src/llama-context.h",
+    "src/llama-cparams.h",
+    "src/models/qwen4exp.cpp"
+   ],
+   "depends_on": {
+    "apply": [],
+    "run": []
+   },
+   "rule_exceptions": [
+    "check"
+   ],
+   "module": "state"
+  },
+  {
+   "id": "llama.cpp/b12681/draft-vocab-subset",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "name": "draft-vocab-subset",
+   "title": "draft head computes logits for a listed subset of token ids only",
+   "state": "series",
+   "order": 28,
+   "applier": "git_apply",
+   "base": {
+    "kind": "git_commit",
+    "commit": "d141011c25781519123be51019441cd710260cb2",
+    "tag": "b12681"
+   },
+   "switch": {
+    "kind": "env",
+    "name": "LLAMA_DRAFT_VOCAB_SUBSET",
+    "on": "/path/ids: whitespace-separated token ids (16 to n_vocab - 1), written by boltbeam derive vocab-subset",
+    "default_run": "off",
+    "default_run_why": "off: the owner's choice for his own machine, not a default for others; the draft proposes only listed ids, so long outputs are not text-neutral (boltbeam-runs/vast-second-5090-20261125: public-lcb24 ON = OFF 9/24), and at the 256k line it fits only with LLAMA_KV_STREAM=42848 (boltbeam-runs/vocab-subset-stack-20261125)"
+   },
+   "switch_null_why": null,
+   "check": null,
+   "check_needs": [],
+   "marker": "LLAMA_DRAFT_VOCAB_SUBSET",
+   "knobs": [
+    "LLAMA_DRAFT_VOCAB_SUBSET"
+   ],
+   "output": "quality-gated",
+   "patch": "engines/llama.cpp/b12681/patches/state.patch",
+   "sha256": "05387ff7a37a5f2d9d08f9228230e8040d522417f47fb826902a9fc38705b616",
+   "lines": {
+    "added": 222,
+    "removed": 4
+   },
+   "budget": {
+    "added": 240,
+    "removed": 4
+   },
+   "files": [
+    "common/speculative.cpp",
+    "src/llama-context.cpp",
+    "src/llama-context.h",
+    "src/llama-cparams.h",
+    "src/models/qwen4exp.cpp"
+   ],
+   "depends_on": {
+    "apply": [],
+    "run": []
+   },
+   "rule_exceptions": [
+    "check"
+   ],
+   "module": "state"
+  },
+  {
+   "id": "llama.cpp/b12681/graph-slots",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "name": "graph-slots",
+   "title": "draft context keeps a graph per small ubatch size",
+   "state": "series",
+   "order": 29,
+   "applier": "git_apply",
+   "base": {
+    "kind": "git_commit",
+    "commit": "d141011c25781519123be51019441cd710260cb2",
+    "tag": "b12681"
+   },
+   "switch": {
+    "kind": "env",
+    "name": "LLAMA_GRAPH_SLOTS",
+    "on": "1",
+    "default_run": "on",
+    "default_run_why": "on: identical on b12681: no check mode; varied in the full-session identity arms (on = held replies and draft schedules 57/57 at 256k and 86k (boltbeam-runs/port-b126xx-20261124 g5, g6), all switches off = stock 57/57 (g4)); its log line shows it ran"
+   },
+   "switch_null_why": null,
+   "check": null,
+   "check_needs": [],
+   "marker": "LLAMA_GRAPH_SLOTS",
+   "knobs": [
+    "LLAMA_GRAPH_SLOTS",
+    "GGML_CUDA_GRAPH_OPT"
+   ],
+   "output": "identical",
+   "patch": "engines/llama.cpp/b12681/patches/state.patch",
+   "sha256": "05387ff7a37a5f2d9d08f9228230e8040d522417f47fb826902a9fc38705b616",
+   "lines": {
+    "added": 222,
+    "removed": 4
+   },
+   "budget": {
+    "added": 240,
+    "removed": 4
+   },
+   "files": [
+    "common/speculative.cpp",
+    "src/llama-context.cpp",
+    "src/llama-context.h",
+    "src/llama-cparams.h",
+    "src/models/qwen4exp.cpp"
+   ],
+   "depends_on": {
+    "apply": [],
+    "run": []
+   },
+   "rule_exceptions": [
+    "check"
+   ],
+   "module": "state"
+  },
+  {
+   "id": "llama.cpp/b12681/ckpt-pinned",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "name": "ckpt-pinned",
+   "title": "context checkpoints in a pinned pool",
+   "state": "series",
+   "order": 30,
+   "applier": "git_apply",
+   "base": {
+    "kind": "git_commit",
+    "commit": "d141011c25781519123be51019441cd710260cb2",
+    "tag": "b12681"
+   },
+   "switch": {
+    "kind": "env",
+    "name": "LLAMA_CKPT_PINNED",
+    "on": "1",
+    "default_run": "on",
+    "default_run_why": "on: identical on b12681: its check mode 0 differ over turns 1-34 (boltbeam-runs/port-b126xx-20261124 g7 CHK) (0 differing bytes); on = held replies and draft schedules 57/57 at 256k and 86k (boltbeam-runs/port-b126xx-20261124 g5, g6), all switches off = stock 57/57 (g4)"
+   },
+   "switch_null_why": null,
+   "check": "LLAMA_CKPT_PINNED_CHECK",
+   "check_needs": [],
+   "marker": "LLAMA_CKPT_PINNED",
+   "knobs": [
+    "LLAMA_CKPT_PINNED"
+   ],
+   "output": "identical",
+   "patch": "engines/llama.cpp/b12681/patches/host.patch",
+   "sha256": "f8cfc86efddde1b8db3629b56282ae58d23619c907051c3524fad53537c9dc58",
+   "lines": {
+    "added": 1117,
+    "removed": 9
+   },
+   "budget": {
+    "added": 1160,
+    "removed": 9
+   },
+   "files": [
+    "common/common.cpp",
+    "common/common.h",
+    "common/reasoning-budget.cpp",
+    "common/reasoning-budget.h",
+    "common/sampling.cpp",
+    "common/speculative.cpp",
+    "ggml/src/ggml-backend.cpp",
+    "include/llama.h",
+    "src/llama-context.cpp",
+    "src/llama-context.h",
+    "src/llama-mmap.cpp",
+    "src/llama-mmap.h",
+    "src/llama-model.cpp",
+    "src/llama-model.h",
+    "src/llama-sampler.cpp",
+    "src/models/models.h",
+    "src/models/qwen4exp-prefetch.cpp",
+    "tools/server/server-common.cpp",
+    "tools/server/server-context.cpp",
+    "tools/server/server-queue.cpp",
+    "tools/server/server-queue.h"
+   ],
+   "depends_on": {
+    "apply": [],
+    "run": []
+   },
+   "rule_exceptions": [],
+   "module": "host"
+  },
+  {
+   "id": "llama.cpp/b12681/tokenize-incr",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "name": "tokenize-incr",
+   "title": "server tokenizes only the prompt's new part",
+   "state": "series",
+   "order": 31,
+   "applier": "git_apply",
+   "base": {
+    "kind": "git_commit",
+    "commit": "d141011c25781519123be51019441cd710260cb2",
+    "tag": "b12681"
+   },
+   "switch": {
+    "kind": "env",
+    "name": "LLAMA_TOKENIZE_INCR",
+    "on": "1",
+    "default_run": "on",
+    "default_run_why": "on: identical on b12681: its check mode 0 differ over turns 1-34 (boltbeam-runs/port-b126xx-20261124 g7 CHK) (prompts equal); on = held replies and draft schedules 57/57 at 256k and 86k (boltbeam-runs/port-b126xx-20261124 g5, g6), all switches off = stock 57/57 (g4)"
+   },
+   "switch_null_why": null,
+   "check": "LLAMA_TOKENIZE_INCR_CHECK",
+   "check_needs": [
+    "LLAMA_TOKENIZE_INCR"
+   ],
+   "marker": "LLAMA_TOKENIZE_INCR",
+   "knobs": [
+    "LLAMA_TOKENIZE_INCR"
+   ],
+   "output": "identical",
+   "patch": "engines/llama.cpp/b12681/patches/host.patch",
+   "sha256": "f8cfc86efddde1b8db3629b56282ae58d23619c907051c3524fad53537c9dc58",
+   "lines": {
+    "added": 1117,
+    "removed": 9
+   },
+   "budget": {
+    "added": 1160,
+    "removed": 9
+   },
+   "files": [
+    "common/common.cpp",
+    "common/common.h",
+    "common/reasoning-budget.cpp",
+    "common/reasoning-budget.h",
+    "common/sampling.cpp",
+    "common/speculative.cpp",
+    "ggml/src/ggml-backend.cpp",
+    "include/llama.h",
+    "src/llama-context.cpp",
+    "src/llama-context.h",
+    "src/llama-mmap.cpp",
+    "src/llama-mmap.h",
+    "src/llama-model.cpp",
+    "src/llama-model.h",
+    "src/llama-sampler.cpp",
+    "src/models/models.h",
+    "src/models/qwen4exp-prefetch.cpp",
+    "tools/server/server-common.cpp",
+    "tools/server/server-context.cpp",
+    "tools/server/server-queue.cpp",
+    "tools/server/server-queue.h"
+   ],
+   "depends_on": {
+    "apply": [],
+    "run": []
+   },
+   "rule_exceptions": [],
+   "module": "host"
+  },
+  {
+   "id": "llama.cpp/b12681/ple-prefetch",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "name": "ple-prefetch",
+   "title": "per-layer embedding rows read ahead on a thread",
+   "state": "series",
+   "order": 32,
+   "applier": "git_apply",
+   "base": {
+    "kind": "git_commit",
+    "commit": "d141011c25781519123be51019441cd710260cb2",
+    "tag": "b12681"
+   },
+   "switch": {
+    "kind": "env",
+    "name": "LLAMA_PLE_PREFETCH_TURN",
+    "on": "1",
+    "default_run": "off",
+    "default_run_why": "off: no proof on b12681 yet: varied in the identity arms (boltbeam-runs/port-b126xx-20261124 g5/g6) but no check mode and no line shows its path ran. Missing: evidence the path ran (evidence carried from b12521: boltbeam-runs/guardrails-20261118 (ab-ident2))"
+   },
+   "switch_null_why": null,
+   "check": null,
+   "check_needs": [],
+   "marker": "LLAMA_PLE_PREFETCH_TURN",
+   "knobs": [
+    "LLAMA_PLE_PREFETCH_TURN"
+   ],
+   "output": "identical",
+   "patch": "engines/llama.cpp/b12681/patches/host.patch",
+   "sha256": "f8cfc86efddde1b8db3629b56282ae58d23619c907051c3524fad53537c9dc58",
+   "lines": {
+    "added": 1117,
+    "removed": 9
+   },
+   "budget": {
+    "added": 1160,
+    "removed": 9
+   },
+   "files": [
+    "common/common.cpp",
+    "common/common.h",
+    "common/reasoning-budget.cpp",
+    "common/reasoning-budget.h",
+    "common/sampling.cpp",
+    "common/speculative.cpp",
+    "ggml/src/ggml-backend.cpp",
+    "include/llama.h",
+    "src/llama-context.cpp",
+    "src/llama-context.h",
+    "src/llama-mmap.cpp",
+    "src/llama-mmap.h",
+    "src/llama-model.cpp",
+    "src/llama-model.h",
+    "src/llama-sampler.cpp",
+    "src/models/models.h",
+    "src/models/qwen4exp-prefetch.cpp",
+    "tools/server/server-common.cpp",
+    "tools/server/server-context.cpp",
+    "tools/server/server-queue.cpp",
+    "tools/server/server-queue.h"
+   ],
+   "depends_on": {
+    "apply": [],
+    "run": []
+   },
+   "rule_exceptions": [
+    "check"
+   ],
+   "module": "host"
+  },
+  {
+   "id": "llama.cpp/b12681/ple-prefetch-step",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "name": "ple-prefetch-step",
+   "title": "per-layer embedding rows read ahead as each draft token is known",
+   "state": "series",
+   "order": 33,
+   "applier": "git_apply",
+   "base": {
+    "kind": "git_commit",
+    "commit": "d141011c25781519123be51019441cd710260cb2",
+    "tag": "b12681"
+   },
+   "switch": {
+    "kind": "env",
+    "name": "LLAMA_PLE_PREFETCH_STEP",
+    "on": "1",
+    "default_run": "off",
+    "default_run_why": "off: no proof on b12681 yet: varied in the identity arms (boltbeam-runs/port-b126xx-20261124 g5/g6) but no check mode and no line shows its path ran. Missing: evidence the path ran (evidence carried from b12521: boltbeam-runs/ple-cache-20261119 (step-ident, step-screen, step-evscreen, step-evconfirm; README.md section 7))"
+   },
+   "switch_null_why": null,
+   "check": null,
+   "check_needs": [],
+   "marker": "LLAMA_PLE_PREFETCH_STEP",
+   "knobs": [
+    "LLAMA_PLE_PREFETCH_STEP"
+   ],
+   "output": "identical",
+   "patch": "engines/llama.cpp/b12681/patches/host.patch",
+   "sha256": "f8cfc86efddde1b8db3629b56282ae58d23619c907051c3524fad53537c9dc58",
+   "lines": {
+    "added": 1117,
+    "removed": 9
+   },
+   "budget": {
+    "added": 1160,
+    "removed": 9
+   },
+   "files": [
+    "common/common.cpp",
+    "common/common.h",
+    "common/reasoning-budget.cpp",
+    "common/reasoning-budget.h",
+    "common/sampling.cpp",
+    "common/speculative.cpp",
+    "ggml/src/ggml-backend.cpp",
+    "include/llama.h",
+    "src/llama-context.cpp",
+    "src/llama-context.h",
+    "src/llama-mmap.cpp",
+    "src/llama-mmap.h",
+    "src/llama-model.cpp",
+    "src/llama-model.h",
+    "src/llama-sampler.cpp",
+    "src/models/models.h",
+    "src/models/qwen4exp-prefetch.cpp",
+    "tools/server/server-common.cpp",
+    "tools/server/server-context.cpp",
+    "tools/server/server-queue.cpp",
+    "tools/server/server-queue.h"
+   ],
+   "depends_on": {
+    "apply": [],
+    "run": []
+   },
+   "rule_exceptions": [
+    "check"
+   ],
+   "module": "host"
+  },
+  {
+   "id": "llama.cpp/b12681/sched-async-inputs",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "name": "sched-async-inputs",
+   "title": "scheduler uploads host inputs on the split's stream, no host sync",
+   "state": "series",
+   "order": 34,
+   "applier": "git_apply",
+   "base": {
+    "kind": "git_commit",
+    "commit": "d141011c25781519123be51019441cd710260cb2",
+    "tag": "b12681"
+   },
+   "switch": {
+    "kind": "env",
+    "name": "GGML_SCHED_ASYNC_INPUTS",
+    "on": "1",
+    "default_run": "on",
+    "default_run_why": "on: identical on b12681: its check mode 0 differ over turns 1-34 (boltbeam-runs/port-b126xx-20261124 g7 CHK) (0 copies differ); on = held replies and draft schedules 57/57 at 256k and 86k (boltbeam-runs/port-b126xx-20261124 g5, g6), all switches off = stock 57/57 (g4)"
+   },
+   "switch_null_why": null,
+   "check": "GGML_SCHED_ASYNC_INPUTS_CHECK",
+   "check_needs": [
+    "GGML_SCHED_ASYNC_INPUTS"
+   ],
+   "marker": "GGML_SCHED_ASYNC_INPUTS",
+   "knobs": [
+    "GGML_SCHED_ASYNC_INPUTS"
+   ],
+   "output": "identical",
+   "patch": "engines/llama.cpp/b12681/patches/host.patch",
+   "sha256": "f8cfc86efddde1b8db3629b56282ae58d23619c907051c3524fad53537c9dc58",
+   "lines": {
+    "added": 1117,
+    "removed": 9
+   },
+   "budget": {
+    "added": 1160,
+    "removed": 9
+   },
+   "files": [
+    "common/common.cpp",
+    "common/common.h",
+    "common/reasoning-budget.cpp",
+    "common/reasoning-budget.h",
+    "common/sampling.cpp",
+    "common/speculative.cpp",
+    "ggml/src/ggml-backend.cpp",
+    "include/llama.h",
+    "src/llama-context.cpp",
+    "src/llama-context.h",
+    "src/llama-mmap.cpp",
+    "src/llama-mmap.h",
+    "src/llama-model.cpp",
+    "src/llama-model.h",
+    "src/llama-sampler.cpp",
+    "src/models/models.h",
+    "src/models/qwen4exp-prefetch.cpp",
+    "tools/server/server-common.cpp",
+    "tools/server/server-context.cpp",
+    "tools/server/server-queue.cpp",
+    "tools/server/server-queue.h"
+   ],
+   "depends_on": {
+    "apply": [],
+    "run": []
+   },
+   "rule_exceptions": [],
+   "module": "host"
+  },
+  {
+   "id": "llama.cpp/b12681/rbudget-backend",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "name": "rbudget-backend",
+   "title": "a reasoning budget keeps backend (GPU) sampling on",
+   "state": "series",
+   "order": 35,
+   "applier": "git_apply",
+   "base": {
+    "kind": "git_commit",
+    "commit": "d141011c25781519123be51019441cd710260cb2",
+    "tag": "b12681"
+   },
+   "switch": {
+    "kind": "env",
+    "name": "LLAMA_RBUDGET_BACKEND",
+    "on": "1",
+    "default_run": "off",
+    "default_run_why": "off: ships off by default (commit f35a44d): its gain was measured on one chip and shape only; b12681: forced path ran at budget 256 with its switch on in both arms (boltbeam-runs/port-grammar-backend-20261124 rb256); evidence carried from b12521: boltbeam-runs/eng-night-20261121 (ab-rb-256k, force-b64, ident-rb-b64)"
+   },
+   "switch_null_why": null,
+   "check": null,
+   "check_needs": [],
+   "marker": "LLAMA_RBUDGET_BACKEND",
+   "knobs": [
+    "LLAMA_RBUDGET_BACKEND"
+   ],
+   "output": "identical",
+   "patch": "engines/llama.cpp/b12681/patches/host.patch",
+   "sha256": "f8cfc86efddde1b8db3629b56282ae58d23619c907051c3524fad53537c9dc58",
+   "lines": {
+    "added": 1117,
+    "removed": 9
+   },
+   "budget": {
+    "added": 1160,
+    "removed": 9
+   },
+   "files": [
+    "common/common.cpp",
+    "common/common.h",
+    "common/reasoning-budget.cpp",
+    "common/reasoning-budget.h",
+    "common/sampling.cpp",
+    "common/speculative.cpp",
+    "ggml/src/ggml-backend.cpp",
+    "include/llama.h",
+    "src/llama-context.cpp",
+    "src/llama-context.h",
+    "src/llama-mmap.cpp",
+    "src/llama-mmap.h",
+    "src/llama-model.cpp",
+    "src/llama-model.h",
+    "src/llama-sampler.cpp",
+    "src/models/models.h",
+    "src/models/qwen4exp-prefetch.cpp",
+    "tools/server/server-common.cpp",
+    "tools/server/server-context.cpp",
+    "tools/server/server-queue.cpp",
+    "tools/server/server-queue.h"
+   ],
+   "depends_on": {
+    "apply": [],
+    "run": []
+   },
+   "rule_exceptions": [
+    "check"
+   ],
+   "module": "host"
+  },
+  {
+   "id": "llama.cpp/b12681/sched-pack-inputs",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "name": "sched-pack-inputs",
+   "title": "a split's staged host inputs go as one packed copy + one scatter kernel",
+   "state": "series",
+   "order": 36,
+   "applier": "git_apply",
+   "base": {
+    "kind": "git_commit",
+    "commit": "d141011c25781519123be51019441cd710260cb2",
+    "tag": "b12681"
+   },
+   "switch": {
+    "kind": "env",
+    "name": "GGML_SCHED_PACK_INPUTS",
+    "on": "1",
+    "default_run": "off",
+    "default_run_why": "off: the host-idle row ships off by default (commit f013df8, \"each off by default\"); b12681: the async-inputs check 0 differ with it on (boltbeam-runs/port-b126xx-20261124 g7 CHK; one-entry packs)"
+   },
+   "switch_null_why": null,
+   "check": "GGML_SCHED_ASYNC_INPUTS_CHECK",
+   "check_needs": [
+    "GGML_SCHED_ASYNC_INPUTS",
+    "GGML_SCHED_PACK_INPUTS"
+   ],
+   "marker": "GGML_SCHED_PACK_INPUTS",
+   "knobs": [
+    "GGML_SCHED_PACK_INPUTS"
+   ],
+   "output": "identical",
+   "patch": "engines/llama.cpp/b12681/patches/host.patch",
+   "sha256": "f8cfc86efddde1b8db3629b56282ae58d23619c907051c3524fad53537c9dc58",
+   "lines": {
+    "added": 1117,
+    "removed": 9
+   },
+   "budget": {
+    "added": 1160,
+    "removed": 9
+   },
+   "files": [
+    "common/common.cpp",
+    "common/common.h",
+    "common/reasoning-budget.cpp",
+    "common/reasoning-budget.h",
+    "common/sampling.cpp",
+    "common/speculative.cpp",
+    "ggml/src/ggml-backend.cpp",
+    "include/llama.h",
+    "src/llama-context.cpp",
+    "src/llama-context.h",
+    "src/llama-mmap.cpp",
+    "src/llama-mmap.h",
+    "src/llama-model.cpp",
+    "src/llama-model.h",
+    "src/llama-sampler.cpp",
+    "src/models/models.h",
+    "src/models/qwen4exp-prefetch.cpp",
+    "tools/server/server-common.cpp",
+    "tools/server/server-context.cpp",
+    "tools/server/server-queue.cpp",
+    "tools/server/server-queue.h"
+   ],
+   "depends_on": {
+    "apply": [],
+    "run": [
+     "sched-async-inputs",
+     "pack-scatter"
+    ]
+   },
+   "rule_exceptions": [],
+   "module": "host"
+  },
+  {
+   "id": "llama.cpp/b12681/spec-prompt-ref",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "name": "spec-prompt-ref",
+   "title": "the drafter reads the slot tokens in place, no per-step prompt copy",
+   "state": "series",
+   "order": 37,
+   "applier": "git_apply",
+   "base": {
+    "kind": "git_commit",
+    "commit": "d141011c25781519123be51019441cd710260cb2",
+    "tag": "b12681"
+   },
+   "switch": {
+    "kind": "env",
+    "name": "LLAMA_SPEC_PROMPT_REF",
+    "on": "1",
+    "default_run": "off",
+    "default_run_why": "off: the host-idle row ships off by default (commit f013df8, \"each off by default\"); b12681: its abort-only check on, 0 aborts (boltbeam-runs/port-b126xx-20261124 g7 CHK)"
+   },
+   "switch_null_why": null,
+   "check": "LLAMA_SPEC_PROMPT_REF_CHECK",
+   "check_needs": [
+    "LLAMA_SPEC_PROMPT_REF"
+   ],
+   "marker": "LLAMA_SPEC_PROMPT_REF",
+   "knobs": [
+    "LLAMA_SPEC_PROMPT_REF"
+   ],
+   "output": "identical",
+   "patch": "engines/llama.cpp/b12681/patches/host.patch",
+   "sha256": "f8cfc86efddde1b8db3629b56282ae58d23619c907051c3524fad53537c9dc58",
+   "lines": {
+    "added": 1117,
+    "removed": 9
+   },
+   "budget": {
+    "added": 1160,
+    "removed": 9
+   },
+   "files": [
+    "common/common.cpp",
+    "common/common.h",
+    "common/reasoning-budget.cpp",
+    "common/reasoning-budget.h",
+    "common/sampling.cpp",
+    "common/speculative.cpp",
+    "ggml/src/ggml-backend.cpp",
+    "include/llama.h",
+    "src/llama-context.cpp",
+    "src/llama-context.h",
+    "src/llama-mmap.cpp",
+    "src/llama-mmap.h",
+    "src/llama-model.cpp",
+    "src/llama-model.h",
+    "src/llama-sampler.cpp",
+    "src/models/models.h",
+    "src/models/qwen4exp-prefetch.cpp",
+    "tools/server/server-common.cpp",
+    "tools/server/server-context.cpp",
+    "tools/server/server-queue.cpp",
+    "tools/server/server-queue.h"
+   ],
+   "depends_on": {
+    "apply": [],
+    "run": []
+   },
+   "rule_exceptions": [],
+   "module": "host"
+  },
+  {
+   "id": "llama.cpp/b12681/grammar-backend",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "name": "grammar-backend",
+   "title": "a tool-call grammar keeps backend (GPU) sampling on (lazy: until it triggers)",
+   "state": "series",
+   "order": 38,
+   "applier": "git_apply",
+   "base": {
+    "kind": "git_commit",
+    "commit": "d141011c25781519123be51019441cd710260cb2",
+    "tag": "b12681"
+   },
+   "switch": {
+    "kind": "env",
+    "name": "LLAMA_GRAMMAR_BACKEND",
+    "on": "1",
+    "default_run": "on",
+    "default_run_why": "on: identical on b12681: LLAMA_GRAMMAR_BACKEND_CHECK 3,584 + 3,840 picks 0 differ, on = held 57/57 on r1 and r2 (boltbeam-runs/port-grammar-backend-20261124); varied together with grammar-backend-triggered"
+   },
+   "switch_null_why": null,
+   "check": "LLAMA_GRAMMAR_BACKEND_CHECK",
+   "check_needs": [
+    "LLAMA_GRAMMAR_BACKEND"
+   ],
+   "marker": "LLAMA_GRAMMAR_BACKEND",
+   "knobs": [
+    "LLAMA_GRAMMAR_BACKEND"
+   ],
+   "output": "identical",
+   "patch": "engines/llama.cpp/b12681/patches/host.patch",
+   "sha256": "f8cfc86efddde1b8db3629b56282ae58d23619c907051c3524fad53537c9dc58",
+   "lines": {
+    "added": 1117,
+    "removed": 9
+   },
+   "budget": {
+    "added": 1160,
+    "removed": 9
+   },
+   "files": [
+    "common/common.cpp",
+    "common/common.h",
+    "common/reasoning-budget.cpp",
+    "common/reasoning-budget.h",
+    "common/sampling.cpp",
+    "common/speculative.cpp",
+    "ggml/src/ggml-backend.cpp",
+    "include/llama.h",
+    "src/llama-context.cpp",
+    "src/llama-context.h",
+    "src/llama-mmap.cpp",
+    "src/llama-mmap.h",
+    "src/llama-model.cpp",
+    "src/llama-model.h",
+    "src/llama-sampler.cpp",
+    "src/models/models.h",
+    "src/models/qwen4exp-prefetch.cpp",
+    "tools/server/server-common.cpp",
+    "tools/server/server-context.cpp",
+    "tools/server/server-queue.cpp",
+    "tools/server/server-queue.h"
+   ],
+   "depends_on": {
+    "apply": [],
+    "run": []
+   },
+   "rule_exceptions": [],
+   "module": "host"
+  },
+  {
+   "id": "llama.cpp/b12681/grammar-backend-triggered",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "name": "grammar-backend-triggered",
+   "title": "after the trigger, keep the backend's greedy pick when the grammar accepts it",
+   "state": "series",
+   "order": 39,
+   "applier": "git_apply",
+   "base": {
+    "kind": "git_commit",
+    "commit": "d141011c25781519123be51019441cd710260cb2",
+    "tag": "b12681"
+   },
+   "switch": {
+    "kind": "env",
+    "name": "LLAMA_GRAMMAR_BACKEND_TRIGGERED",
+    "on": "1",
+    "default_run": "on",
+    "default_run_why": "on: identical on b12681: LLAMA_GRAMMAR_BACKEND_CHECK 3,584 + 3,840 picks 0 differ, on = held 57/57 on r1 and r2 (boltbeam-runs/port-grammar-backend-20261124); varied together with grammar-backend"
+   },
+   "switch_null_why": null,
+   "check": "LLAMA_GRAMMAR_BACKEND_CHECK",
+   "check_needs": [
+    "LLAMA_GRAMMAR_BACKEND",
+    "LLAMA_GRAMMAR_BACKEND_TRIGGERED"
+   ],
+   "marker": "LLAMA_GRAMMAR_BACKEND_TRIGGERED",
+   "knobs": [
+    "LLAMA_GRAMMAR_BACKEND_TRIGGERED",
+    "LLAMA_GRAMMAR_BACKEND"
+   ],
+   "output": "identical",
+   "patch": "engines/llama.cpp/b12681/patches/host.patch",
+   "sha256": "f8cfc86efddde1b8db3629b56282ae58d23619c907051c3524fad53537c9dc58",
+   "lines": {
+    "added": 1117,
+    "removed": 9
+   },
+   "budget": {
+    "added": 1160,
+    "removed": 9
+   },
+   "files": [
+    "common/common.cpp",
+    "common/common.h",
+    "common/reasoning-budget.cpp",
+    "common/reasoning-budget.h",
+    "common/sampling.cpp",
+    "common/speculative.cpp",
+    "ggml/src/ggml-backend.cpp",
+    "include/llama.h",
+    "src/llama-context.cpp",
+    "src/llama-context.h",
+    "src/llama-mmap.cpp",
+    "src/llama-mmap.h",
+    "src/llama-model.cpp",
+    "src/llama-model.h",
+    "src/llama-sampler.cpp",
+    "src/models/models.h",
+    "src/models/qwen4exp-prefetch.cpp",
+    "tools/server/server-common.cpp",
+    "tools/server/server-context.cpp",
+    "tools/server/server-queue.cpp",
+    "tools/server/server-queue.h"
+   ],
+   "depends_on": {
+    "apply": [],
+    "run": [
+     "grammar-backend"
+    ]
+   },
+   "rule_exceptions": [],
+   "module": "host"
+  },
+  {
+   "id": "llama.cpp/b12681/yield-release",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "name": "yield-release",
+   "title": "the server ends a yield without waiting for its idle worker's hand-back",
+   "state": "series",
+   "order": 40,
+   "applier": "git_apply",
+   "base": {
+    "kind": "git_commit",
+    "commit": "d141011c25781519123be51019441cd710260cb2",
+    "tag": "b12681"
+   },
+   "switch": {
+    "kind": "env",
+    "name": "LLAMA_YIELD_RELEASE",
+    "on": "1",
+    "default_run": "off",
+    "default_run_why": "off: no proof on b12681 yet: varied in the identity arms (boltbeam-runs/port-b126xx-20261124 g5/g6) but no check mode and no line shows its path ran. Missing: evidence the path ran (evidence carried from b12521: boltbeam-runs/hostb-20261123 (r1-xml, r1-npy; prof1-prof5 GP/GPY pairs))"
+   },
+   "switch_null_why": null,
+   "check": null,
+   "check_needs": [],
+   "marker": "LLAMA_YIELD_RELEASE",
+   "knobs": [
+    "LLAMA_YIELD_RELEASE"
+   ],
+   "output": "identical",
+   "patch": "engines/llama.cpp/b12681/patches/host.patch",
+   "sha256": "f8cfc86efddde1b8db3629b56282ae58d23619c907051c3524fad53537c9dc58",
+   "lines": {
+    "added": 1117,
+    "removed": 9
+   },
+   "budget": {
+    "added": 1160,
+    "removed": 9
+   },
+   "files": [
+    "common/common.cpp",
+    "common/common.h",
+    "common/reasoning-budget.cpp",
+    "common/reasoning-budget.h",
+    "common/sampling.cpp",
+    "common/speculative.cpp",
+    "ggml/src/ggml-backend.cpp",
+    "include/llama.h",
+    "src/llama-context.cpp",
+    "src/llama-context.h",
+    "src/llama-mmap.cpp",
+    "src/llama-mmap.h",
+    "src/llama-model.cpp",
+    "src/llama-model.h",
+    "src/llama-sampler.cpp",
+    "src/models/models.h",
+    "src/models/qwen4exp-prefetch.cpp",
+    "tools/server/server-common.cpp",
+    "tools/server/server-context.cpp",
+    "tools/server/server-queue.cpp",
+    "tools/server/server-queue.h"
+   ],
+   "depends_on": {
+    "apply": [],
+    "run": []
+   },
+   "rule_exceptions": [
+    "check"
+   ],
+   "module": "host"
+  },
+  {
+   "id": "llama.cpp/b12681/sampler-reserve-reuse",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "name": "sampler-reserve-reuse",
+   "title": "a per-request backend sampler keeps the last reserve when its graphs match",
+   "state": "series",
+   "order": 41,
+   "applier": "git_apply",
+   "base": {
+    "kind": "git_commit",
+    "commit": "d141011c25781519123be51019441cd710260cb2",
+    "tag": "b12681"
+   },
+   "switch": {
+    "kind": "env",
+    "name": "LLAMA_SAMPLER_RESERVE_REUSE",
+    "on": "1",
+    "default_run": "off",
+    "default_run_why": "off: no proof on b12681 yet: its path ran (4 lines, boltbeam-runs/port-grammar-backend-20261124 on), but its switch was on in held too and its check mode in no arm. Missing: its check mode on, or an arm varying it alone (evidence carried from b12521: boltbeam-runs/hostc-20261123 (s2b3 trace-A / trace-RR, s2b4 xml-RRC / npy-A / npy-RR / npy-RRC; screen s2b/xml))"
+   },
+   "switch_null_why": null,
+   "check": "LLAMA_SAMPLER_RESERVE_REUSE_CHECK",
+   "check_needs": [],
+   "marker": "LLAMA_SAMPLER_RESERVE_REUSE",
+   "knobs": [
+    "LLAMA_SAMPLER_RESERVE_REUSE",
+    "GGML_SCHED_DEBUG_REALLOC"
+   ],
+   "output": "identical",
+   "patch": "engines/llama.cpp/b12681/patches/host.patch",
+   "sha256": "f8cfc86efddde1b8db3629b56282ae58d23619c907051c3524fad53537c9dc58",
+   "lines": {
+    "added": 1117,
+    "removed": 9
+   },
+   "budget": {
+    "added": 1160,
+    "removed": 9
+   },
+   "files": [
+    "common/common.cpp",
+    "common/common.h",
+    "common/reasoning-budget.cpp",
+    "common/reasoning-budget.h",
+    "common/sampling.cpp",
+    "common/speculative.cpp",
+    "ggml/src/ggml-backend.cpp",
+    "include/llama.h",
+    "src/llama-context.cpp",
+    "src/llama-context.h",
+    "src/llama-mmap.cpp",
+    "src/llama-mmap.h",
+    "src/llama-model.cpp",
+    "src/llama-model.h",
+    "src/llama-sampler.cpp",
+    "src/models/models.h",
+    "src/models/qwen4exp-prefetch.cpp",
+    "tools/server/server-common.cpp",
+    "tools/server/server-context.cpp",
+    "tools/server/server-queue.cpp",
+    "tools/server/server-queue.h"
+   ],
+   "depends_on": {
+    "apply": [],
+    "run": []
+   },
+   "rule_exceptions": [],
+   "module": "host"
   },
   {
    "id": "vllm/0.31.0/split-kv-verify",
@@ -3523,57 +5356,21 @@
  ],
  "kernels": [
   {
-   "id": "llama.cpp/1.0.0/kernels/bf16-smallm-gemv-k10240",
-   "engine": "llama.cpp",
-   "version": "1.0.0",
-   "hook": "llama.cpp/1.0.0/ext-kernels",
-   "dir": "engines/llama.cpp/1.0.0/kernels/bf16-smallm-gemv-k10240/",
-   "files": {
-    "manifest.json": "42cedbe096275a10db8980ae60ceeaf8f72e38809f32ae1c20ef868cd7aa4128",
-    "ark_inject_c1u1.cu": "1653e02baeeb79fcb59d088e87df7ae294d171ac9bdf9c036f7d40fab19e035e",
-    "ark_inject_c1u1.cubin": "d3a4bd684df58d05eecd25b20657fae7a1a5d4f615edfe8edc2a4e03d64c5959",
-    "ark_down_c4u1.cu": "5c6641fa9e0a73c0b584e377a6bc28207d2879d4dc6871c75978502988fe233f",
-    "ark_down_c4u1.cubin": "4e0049985bb45e151a975b49bd06f693bbc1d4e905bf80fec74ade5d059b7ebf"
-   },
-   "output": "identical",
-   "lines": 108,
-   "budget": 120
-  },
-  {
-   "id": "llama.cpp/1.0.0/kernels/region-chain-k2560-k10240",
-   "engine": "llama.cpp",
-   "version": "1.0.0",
-   "hook": "llama.cpp/1.0.0/ext-kernels-window",
-   "dir": "engines/llama.cpp/1.0.0/kernels/region-chain-k2560-k10240/",
-   "files": {
-    "manifest.json": "4fde5a74c5a950df75f00812348338f6044cfad342aa918a65292d8816fdfe2b",
-    "region_down_tail.cu": "4ed8d8f558784bc9fd1467ac72084758705f9ac36b1fc2240895994f54bd7768",
-    "region_down_tail.cubin": "2d01a29c402dd1b28b74fcc1258d69e91a863790f43964d607bfb9ef7b8c68a6",
-    "region_inject_tail.cu": "463d38c68ef68b7cfe88693176d2ac97c7fc58365021decd43587d80be74e94a",
-    "region_inject_tail.cubin": "71427bcf12349ae7739f10f51194781aa49dd5cb3d33405668a2402cc46dbef7",
-    "region_shexp_gate.cu": "9431445de298fe847daa40aa2782c90d1a98122b318fdf99884c0948fb8cb1e8",
-    "region_shexp_gate.cubin": "04710377a8db741ad3739758e243aeaf242e6e07da2c4de8b3527df49d6d3e56"
-   },
-   "output": "identical",
-   "lines": 131,
-   "budget": 140
-  },
-  {
    "id": "llama.cpp/b12521/kernels/bf16-smallm-gemv-k10240",
    "engine": "llama.cpp",
    "version": "b12521",
    "hook": "llama.cpp/b12521/ext-kernels",
    "dir": "engines/llama.cpp/b12521/kernels/bf16-smallm-gemv-k10240/",
    "files": {
-    "manifest.json": "c18ff61f089b2cb55c313397988aeb0979384a494a906a4ec89e8c1a7d876923",
+    "manifest.json": "9006ae7cb164fc2103ec11fe1ca64df404565d303ab5a142b043147a7efd0b62",
     "ark_inject_c1u1.cu": "1653e02baeeb79fcb59d088e87df7ae294d171ac9bdf9c036f7d40fab19e035e",
     "ark_inject_c1u1.cubin": "d3a4bd684df58d05eecd25b20657fae7a1a5d4f615edfe8edc2a4e03d64c5959",
-    "ark_down_c4u1.cu": "5c6641fa9e0a73c0b584e377a6bc28207d2879d4dc6871c75978502988fe233f",
-    "ark_down_c4u1.cubin": "4e0049985bb45e151a975b49bd06f693bbc1d4e905bf80fec74ade5d059b7ebf"
+    "ark_down_c2r4u5.cu": "de74f06b438233dfcdf69b8e81a5f9a23ba532d4f1c8d1750a17bfe5f036377b",
+    "ark_down_c2r4u5.cubin": "16cb49e906488f4ca7d3c4be7a064e42402d041f7da77537c892ca28ee507aaf"
    },
    "output": "untested",
-   "lines": 108,
-   "budget": 120
+   "lines": 221,
+   "budget": 240
   },
   {
    "id": "llama.cpp/b12521/kernels/region-chain-k2560-k10240",
@@ -3582,7 +5379,7 @@
    "hook": "llama.cpp/b12521/ext-kernels-window",
    "dir": "engines/llama.cpp/b12521/kernels/region-chain-k2560-k10240/",
    "files": {
-    "manifest.json": "fb5956e6b71966051dd7fb7524ddf39a62d6317643bc340dab50a63cac48e5cf",
+    "manifest.json": "ae1b3ca5f08a3eb69fb568b87c08ecd4c3bcee13af2909a90def8be0ad7a0083",
     "region_down_tail.cu": "4ed8d8f558784bc9fd1467ac72084758705f9ac36b1fc2240895994f54bd7768",
     "region_down_tail.cubin": "2d01a29c402dd1b28b74fcc1258d69e91a863790f43964d607bfb9ef7b8c68a6",
     "region_inject_tail.cu": "463d38c68ef68b7cfe88693176d2ac97c7fc58365021decd43587d80be74e94a",
@@ -3606,10 +5403,16 @@
     "sparse_q8_exact2_t3_h24_2_d256_l2051_r14.cu": "a84fad3f14974b08cc6bab2134b98ae9c2023a52eff0ee888a34d4020d8398d5",
     "sparse_q8_exact2_t3_h24_2_d256_l2051_r14.cubin": "f59ca3fc8798ac9c7e2b9d848094909944897d54a1b3a3c626c482f09712a3d9",
     "sparse_q8_exact2_t4_h24_2_d256_l2051_r10.cu": "54d351e0afdc3cf21f61f7a7455bb166acec018908f14afab5d933468d32ed11",
-    "sparse_q8_exact2_t4_h24_2_d256_l2051_r10.cubin": "80c576ba88a6864026ec02e4c511129736543b51b86e182417c36a19829b1bce"
+    "sparse_q8_exact2_t4_h24_2_d256_l2051_r10.cubin": "80c576ba88a6864026ec02e4c511129736543b51b86e182417c36a19829b1bce",
+    "region_abf27ac5588f.cu": "79414334810a0c7a57e074ce89cf895ffba99d924b08af17eac47282bab38448",
+    "region_abf27ac5588f.cubin": "34630aa8ef796a30e1870e7c35f426e71ab664984cf1c54825ccdb8642498ae3",
+    "region_ff96d2ea18a8.cu": "4a71b1ce06a5a23e49cee482713130dd48a18ad2cb8947b802f9b71b6d042d47",
+    "region_ff96d2ea18a8.cubin": "5d59f3a058ce0f5346b67e2164a4e7ddcd0b16af2798e3f7c343fec7054f2bcf",
+    "region_7fc28e3641f8.cu": "e85d9d481bc8e83349322520e36cbbdd0e83a13856ba6fbf2890ad05671066b7",
+    "region_7fc28e3641f8.cubin": "0dd7193b3f55be99625f9cf98ef567f056a4808982a6f27af41d48fa496c9cd6"
    },
    "output": "identical",
-   "lines": 3576,
+   "lines": 3641,
    "budget": 3760
   },
   {
@@ -3619,13 +5422,89 @@
    "hook": "llama.cpp/b12521/ext-kernels-window",
    "dir": "engines/llama.cpp/b12521/kernels/region-state-copy-k10240/",
    "files": {
-    "manifest.json": "154c3dad7804870c59b68b5c65b7ee9c05502a22460cfc90fe15e760a50f4eb1",
+    "manifest.json": "bcbe77f411aa362f96c3200353bbd1d936aa28a97fde03123304d664f2ec88ac",
     "region_state_copy_front.cu": "b2e3abfb4c040ecce761f0ffd3739677e2795183bb59462ecd6ca8ed83507609",
     "region_state_copy_front.cubin": "6a25ed2f0174257339df8a8b05ee41367828146033f13deae6dc52feb5be6f51"
    },
    "output": "identical",
    "lines": 25,
    "budget": 25
+  },
+  {
+   "id": "llama.cpp/b12681/kernels/bf16-smallm-gemv-k10240",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "hook": "llama.cpp/b12681/ext-kernels",
+   "dir": "engines/llama.cpp/b12681/kernels/bf16-smallm-gemv-k10240/",
+   "files": {
+    "manifest.json": "aace1f96cf10ef3d9abfc60f2834fb3fbce07366d83c7ccbb4a5daa66a258342",
+    "ark_inject_c1u1.cu": "1653e02baeeb79fcb59d088e87df7ae294d171ac9bdf9c036f7d40fab19e035e",
+    "ark_inject_c1u1.cubin": "d3a4bd684df58d05eecd25b20657fae7a1a5d4f615edfe8edc2a4e03d64c5959",
+    "ark_down_c2r4u5.cu": "de74f06b438233dfcdf69b8e81a5f9a23ba532d4f1c8d1750a17bfe5f036377b",
+    "ark_down_c2r4u5.cubin": "16cb49e906488f4ca7d3c4be7a064e42402d041f7da77537c892ca28ee507aaf"
+   },
+   "output": "untested",
+   "lines": 221,
+   "budget": 240
+  },
+  {
+   "id": "llama.cpp/b12681/kernels/region-chain-k2560-k10240",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "hook": "llama.cpp/b12681/ext-kernels-window",
+   "dir": "engines/llama.cpp/b12681/kernels/region-chain-k2560-k10240/",
+   "files": {
+    "manifest.json": "8002ea0c02412c5327d38c4d293e5ca7b78d2552044c0941b5ddbfe9b9210e8e",
+    "region_down_tail.cu": "4ed8d8f558784bc9fd1467ac72084758705f9ac36b1fc2240895994f54bd7768",
+    "region_down_tail.cubin": "2d01a29c402dd1b28b74fcc1258d69e91a863790f43964d607bfb9ef7b8c68a6",
+    "region_inject_tail.cu": "463d38c68ef68b7cfe88693176d2ac97c7fc58365021decd43587d80be74e94a",
+    "region_inject_tail.cubin": "71427bcf12349ae7739f10f51194781aa49dd5cb3d33405668a2402cc46dbef7",
+    "region_shexp_gate.cu": "9431445de298fe847daa40aa2782c90d1a98122b318fdf99884c0948fb8cb1e8",
+    "region_shexp_gate.cubin": "04710377a8db741ad3739758e243aeaf242e6e07da2c4de8b3527df49d6d3e56",
+    "region_gdn_gate.cu": "0b8f21be17958e7921434653b8c24db6d0045fb9b37659defe30f8a860476c94",
+    "region_gdn_gate.cubin": "5ec83b3b0a89acbc34b649b401ebf803e74e8a2274fb632bc79f071a78e7fb3d",
+    "sparse_exact_combine_72_256_r14.cu": "4ac7955b2e7382c5f60120b10ca846e439cc410307fc75b58c866e01200cc5a2",
+    "sparse_exact_combine_72_256_r14.cubin": "06c39d84da984619645d99f3c63a3069392d2902a60b520fd6e101935335baaf",
+    "sparse_exact_combine_96_256_r10.cu": "4856efedd255066ed47205ee5dba761b2005749a86d76a3bc1a50bb4c08263c0",
+    "sparse_exact_combine_96_256_r10.cubin": "21fa81ea9a2c863a326c2d7ad6d6aaa2811b7aeb6471faa7d323f2a64ba1aed2",
+    "sparse_mask_count_t3.cu": "9e209440e58ab2e93cff95f54aefb6e2b1a82d17da97b3221c8b443d20447b6f",
+    "sparse_mask_count_t3.cubin": "253ee4f3571713482369e4a337a4e56aba8569b73e8df6821fc122761e9820ac",
+    "sparse_mask_count_t4.cu": "6e6a0085a37383433bb0caf84dbb4908406eb9be19fd7b3f643a1dc2becf3114",
+    "sparse_mask_count_t4.cubin": "1ba7660c0cfb806b35902ae2f7a6747d2db779f294a4bd6d18e8114fb04e74dc",
+    "sparse_mask_write_t3_l2051.cu": "6b33c95c2e52c79def2eb123d91299a4dc4e6135b15f3cd9214bf3441679653a",
+    "sparse_mask_write_t3_l2051.cubin": "82e636b7ff1295bcea0831e5402d1d9ab795b172f8d8f44bbddc463e665335b8",
+    "sparse_mask_write_t4_l2051.cu": "458e61ff0d62573eaceb21d8a406d22155062bb1cb09a0784fe55e19f9ae86fd",
+    "sparse_mask_write_t4_l2051.cubin": "a3c39732103a161247d3aeca016f3bf0479c1f180ed35f27faf8633bb80b4038",
+    "sparse_q8_exact2_t3_h24_2_d256_l2051_r14.cu": "a84fad3f14974b08cc6bab2134b98ae9c2023a52eff0ee888a34d4020d8398d5",
+    "sparse_q8_exact2_t3_h24_2_d256_l2051_r14.cubin": "f59ca3fc8798ac9c7e2b9d848094909944897d54a1b3a3c626c482f09712a3d9",
+    "sparse_q8_exact2_t4_h24_2_d256_l2051_r10.cu": "54d351e0afdc3cf21f61f7a7455bb166acec018908f14afab5d933468d32ed11",
+    "sparse_q8_exact2_t4_h24_2_d256_l2051_r10.cubin": "80c576ba88a6864026ec02e4c511129736543b51b86e182417c36a19829b1bce",
+    "region_ff96d2ea18a8.cu": "4a71b1ce06a5a23e49cee482713130dd48a18ad2cb8947b802f9b71b6d042d47",
+    "region_ff96d2ea18a8.cubin": "5d59f3a058ce0f5346b67e2164a4e7ddcd0b16af2798e3f7c343fec7054f2bcf",
+    "region_down_silu_c2r4u5.cu": "403f3ec8ec53850fb84ab9e609dad9cdac39ba56771d32c5cd9fc0ae0b22e0fe",
+    "region_down_silu_c2r4u5.cubin": "f0e056c7368157f549109b2267a7e26bed4b2362dd09c4d2ce459984006c8f76",
+    "src1q_hc_pre_t4_e2560.cu": "ad0c75ffd0e9f4c1297331f4312a07ed31bf23302ce2f42a0ceee7590e4c30fc",
+    "src1q_hc_pre_t4_e2560.cubin": "2a7d602390e0793ff51f3111007fd72a66c08a69371f7b532cf63b68f141906e"
+   },
+   "output": "identical",
+   "lines": 4043,
+   "budget": 4250
+  },
+  {
+   "id": "llama.cpp/b12681/kernels/bf16-gemv-k2560-t4",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "hook": "llama.cpp/b12681/ext-kernels",
+   "dir": "engines/llama.cpp/b12681/kernels/bf16-gemv-k2560-t4/",
+   "files": {
+    "rt_kproj_c2r4u1.cu": "26ea700dcb06feb3791ee67dcb35fdb11202e7cf1607b43dcd2f4bb4d35ad68c",
+    "rt_kproj_c2r4u1.cubin": "bb3db31ff1f6c0e83f02bd12d1af0e96d460205b90b07b78f8935a151f310beb",
+    "rt_router_c2r4u1.cu": "5ae6e84d4a4ac8524d7d26b2ac2fa5847515892e76d40c0cd608f71396dbf76f",
+    "rt_router_c2r4u1.cubin": "f992d58ae9bcd9b147c6d9ef762fce5982d80b321dbb395114ac118d531ceaed"
+   },
+   "output": "identical",
+   "lines": 254,
+   "budget": 270
   }
  ],
  "archived": [
@@ -3737,6 +5616,294 @@
  ],
  "tools": [
   {
+   "id": "llama.cpp/b12521/README.md",
+   "engine": "llama.cpp",
+   "version": "b12521",
+   "path": "engines/llama.cpp/b12521/tools/match_gate/README.md",
+   "sha256": "04f89316c133e422176756475966b80f8bf49f66b651dff63c62310bfc71a70d",
+   "needs": [
+    "ext-kernels",
+    "ext-kernels-window"
+   ],
+   "what": "what the match gate is, and what its dry run proves and does not: offsets equal to the device's where compared (72,680 of 72,680 on 17 graph shapes, one build, list and switch set, turns 1-3), not for graphs it never records (a multi-token verify width), deeper turns, other builds or lists; counts a step weighted by its own pass mix."
+  },
+  {
+   "id": "llama.cpp/b12521/build_stubs.sh",
+   "engine": "llama.cpp",
+   "version": "b12521",
+   "path": "engines/llama.cpp/b12521/tools/match_gate/build_stubs.sh",
+   "sha256": "7cd48d9148171ba799439f412f73dfb45fb9c480bf4f0b352da6f1fade484fa9",
+   "needs": [
+    "ext-kernels",
+    "ext-kernels-window"
+   ],
+   "what": "STUBS SYMBOLS: the do-nothing CUDA runtime (cudastub.cpp) as the four libraries the engine build loads, into STUBS/stublib; a do-nothing default for every symbol of SYMBOLS (syms.txt and what the tree's libggml-cuda imports) it does not define (match_gate.sh runs it)."
+  },
+  {
+   "id": "llama.cpp/b12521/compare_spy.py",
+   "engine": "llama.cpp",
+   "version": "b12521",
+   "path": "engines/llama.cpp/b12521/tools/match_gate/compare_spy.py",
+   "sha256": "b0f114ccde35e83f4ae99c52ba8b48cb067ca88d378913f3dfed0b5b42b9ced5",
+   "needs": [
+    "ext-kernels",
+    "ext-kernels-window"
+   ],
+   "what": "A.jsonl B.jsonl: two recordings (a dry run and a GPU run of the same build and turns): per common graph, how many tensors sit at the same offset and whether the matcher took the same windows."
+  },
+  {
+   "id": "llama.cpp/b12521/cudastub.cpp",
+   "engine": "llama.cpp",
+   "version": "b12521",
+   "path": "engines/llama.cpp/b12521/tools/match_gate/cudastub.cpp",
+   "sha256": "b8c17ef0705d0b49947e47996032126b381a9ea174345d4a46025265ceba1dd9",
+   "needs": [
+    "ext-kernels",
+    "ext-kernels-window"
+   ],
+   "what": "the do-nothing CUDA runtime, driver and cuBLAS for the dry run (built by build_stubs.sh)."
+  },
+  {
+   "id": "llama.cpp/b12521/drive_session.py",
+   "engine": "llama.cpp",
+   "version": "b12521",
+   "path": "engines/llama.cpp/b12521/tools/match_gate/drive_session.py",
+   "sha256": "277124e1272609201fff046a40ec64c4421f1137c67a09c1cde32e70fd0034e3",
+   "needs": [
+    "ext-kernels",
+    "ext-kernels-window"
+   ],
+   "what": "OUT SESSION FIRST-LAST [REQUEST.json]: the session's turns through the chat endpoint with the served request's fields, each turn's decode passes marked in turns.json (match_gate.sh runs it)."
+  },
+  {
+   "id": "llama.cpp/b12521/dryrun.sh",
+   "engine": "llama.cpp",
+   "version": "b12521",
+   "path": "engines/llama.cpp/b12521/tools/match_gate/dryrun.sh",
+   "sha256": "bec11b69ca07903619959e9f4301c925b359be3beffcf1cf4b834f7ca7a5ffe2",
+   "needs": [
+    "ext-kernels",
+    "ext-kernels-window"
+   ],
+   "what": "OUT BIN GATE_DIR STUBS SWITCHES FLAGS: the engine server on the stub runtime with the recorder preloaded; refuses to start when ldd shows a real CUDA library (match_gate.sh runs it)."
+  },
+  {
+   "id": "llama.cpp/b12521/gate_build.sh",
+   "engine": "llama.cpp",
+   "version": "b12521",
+   "path": "engines/llama.cpp/b12521/tools/match_gate/gate_build.sh",
+   "sha256": "7d8ff2db30e5e8c0457ed6d1ae43b024d1ec95a30a2f8717400f11bcafc6466f",
+   "needs": [
+    "ext-kernels",
+    "ext-kernels-window"
+   ],
+   "what": "TREE OUT BUILD: hook_gate built from TREE's own ext_match (a mechanical copy that records each refusal's line and byte ranges) and the recorder hookspy.cpp against TREE's headers (match_gate.sh runs it)."
+  },
+  {
+   "id": "llama.cpp/b12521/hook_gate.cpp",
+   "engine": "llama.cpp",
+   "version": "b12521",
+   "path": "engines/llama.cpp/b12521/tools/match_gate/hook_gate.cpp",
+   "sha256": "0f01f0faf9b11da08e460df835c55f639d55017d55c2d57ccd27c6c3b9271fe8",
+   "needs": [
+    "ext-kernels",
+    "ext-kernels-window"
+   ],
+   "what": "the matcher replay: per entry the windows taken a decode step, shape spots, address refusals, the rejecting rule, checked against the engine's own result (built by gate_build.sh)."
+  },
+  {
+   "id": "llama.cpp/b12521/hookspy.cpp",
+   "engine": "llama.cpp",
+   "version": "b12521",
+   "path": "engines/llama.cpp/b12521/tools/match_gate/hookspy.cpp",
+   "sha256": "9156b827d6df53bcff527fafbaa54ef007177911106b2a55cae9e2cd9752a954",
+   "needs": [
+    "ext-kernels",
+    "ext-kernels-window"
+   ],
+   "what": "the hook recorder (LD_PRELOAD): every graph with its allocator addresses and what the hook's matcher took, as boltbeam.engine_graph_dump.v2 lines (built by gate_build.sh)."
+  },
+  {
+   "id": "llama.cpp/b12521/match_gate.sh",
+   "engine": "llama.cpp",
+   "version": "b12521",
+   "path": "engines/llama.cpp/b12521/tools/match_gate/match_gate.sh",
+   "sha256": "bc0753fc5331fa53c194718de7a9568e0fd66bc12b253103671e59cfd472c0b5",
+   "needs": [
+    "ext-kernels",
+    "ext-kernels-window"
+   ],
+   "what": "OUT TREE MANIFEST CTX TURNS [ENV...] -- [--expect ID=N]: the kernel hook's MATCH gate, CPU only: a dry run of TREE's unmodified build on a do-nothing CUDA runtime with the hook recorder in front, driven through the session's turns with the served requests' fields, then a replay of the hook's own matcher over the recorded graphs. Writes OUT/gate.json (arkey.match_gate.v1, stamped with the sha256 of its recording), spy.jsonl, turns.json, ldd.txt. Reads MATCH_GATE_SESSION, MATCH_GATE_SERVER, MATCH_GATE_REQUEST from the environment. Read by BoltBeam's region search (its llama.cpp match adapter). Not a patch."
+  },
+  {
+   "id": "llama.cpp/b12521/stamp.py",
+   "engine": "llama.cpp",
+   "version": "b12521",
+   "path": "engines/llama.cpp/b12521/tools/match_gate/stamp.py",
+   "sha256": "64c93639cb66d053191c9bdbe6250e94b74aaa66d2845f31e5c9cbd7c7b9b5ae",
+   "needs": [
+    "ext-kernels",
+    "ext-kernels-window"
+   ],
+   "what": "OUT SOURCE: adds recording_sha256 (spy.jsonl, turns.json), matcher_source_sha256, produced_by dry run and device null to OUT/gate.json (match_gate.sh runs it)."
+  },
+  {
+   "id": "llama.cpp/b12521/syms.txt",
+   "engine": "llama.cpp",
+   "version": "b12521",
+   "path": "engines/llama.cpp/b12521/tools/match_gate/syms.txt",
+   "sha256": "ff4c3b696a5b349bf698b148a291541b826fe666b7a7814760f73c7edd5bd471",
+   "needs": [
+    "ext-kernels",
+    "ext-kernels-window"
+   ],
+   "what": "the CUDA symbols the engine build imports, for build_stubs.sh's do-nothing defaults."
+  },
+  {
+   "id": "llama.cpp/b12681/README.md",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "path": "engines/llama.cpp/b12681/tools/match_gate/README.md",
+   "sha256": "6ba6199fc82fe4748fc2e1027ac0aeccc02a794ced2cf45b4cbb27a4cbcbe232",
+   "needs": [
+    "ext-kernels",
+    "ext-kernels-window"
+   ],
+   "what": "what the match gate is on this base (the b12521 tool carried over: one include path, memcap --wait, the dry run's own process group, a stub that answers launch limits), and what its dry run proves and does not: the 72,680-offset comparison is b12521's; no b12681 GPU recording compared yet; a src1_q8_1 hand-off to a later stock matmul is outside the matcher."
+  },
+  {
+   "id": "llama.cpp/b12681/build_stubs.sh",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "path": "engines/llama.cpp/b12681/tools/match_gate/build_stubs.sh",
+   "sha256": "7cd48d9148171ba799439f412f73dfb45fb9c480bf4f0b352da6f1fade484fa9",
+   "needs": [
+    "ext-kernels",
+    "ext-kernels-window"
+   ],
+   "what": "STUBS SYMBOLS: the do-nothing CUDA runtime (cudastub.cpp) as the four libraries the engine build loads, into STUBS/stublib; a do-nothing default for every symbol of SYMBOLS (syms.txt and what the tree's libggml-cuda imports) it does not define (match_gate.sh runs it)."
+  },
+  {
+   "id": "llama.cpp/b12681/compare_spy.py",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "path": "engines/llama.cpp/b12681/tools/match_gate/compare_spy.py",
+   "sha256": "b0f114ccde35e83f4ae99c52ba8b48cb067ca88d378913f3dfed0b5b42b9ced5",
+   "needs": [
+    "ext-kernels",
+    "ext-kernels-window"
+   ],
+   "what": "A.jsonl B.jsonl: two recordings (a dry run and a GPU run of the same build and turns): per common graph, how many tensors sit at the same offset and whether the matcher took the same windows."
+  },
+  {
+   "id": "llama.cpp/b12681/cudastub.cpp",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "path": "engines/llama.cpp/b12681/tools/match_gate/cudastub.cpp",
+   "sha256": "8a4c8a9b7099e359fe56c45d1da31b6dc8f8326417633b2b6846a3b40c4267b5",
+   "needs": [
+    "ext-kernels",
+    "ext-kernels-window"
+   ],
+   "what": "the do-nothing CUDA runtime, driver and cuBLAS for the dry run (built by build_stubs.sh); it answers the RTX 5090's launch limits and each kernel's static shared, registers and launch bound from its cubin, so the hook's loader keeps the launches entries the device keeps (equal to the driver's on 16 of 16 kernels). It allocates a list entry's scratch, so the engine takes entries with scratch as the replay does."
+  },
+  {
+   "id": "llama.cpp/b12681/drive_session.py",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "path": "engines/llama.cpp/b12681/tools/match_gate/drive_session.py",
+   "sha256": "974474a7ee57d03e2caedf5911a8d844ba22ab04fbf1b6dc5948bbdccc0fea46",
+   "needs": [
+    "ext-kernels",
+    "ext-kernels-window"
+   ],
+   "what": "OUT SESSION FIRST-LAST [REQUEST.json]: the session's turns through the chat endpoint with the served request's fields, each turn's decode passes marked in turns.json (match_gate.sh runs it). Its 300 s health wait starts once the queued server has started; a memcap refusal ends it at once."
+  },
+  {
+   "id": "llama.cpp/b12681/dryrun.sh",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "path": "engines/llama.cpp/b12681/tools/match_gate/dryrun.sh",
+   "sha256": "f0d60a451d6e50894d6b86948311552d2054181c7af1f0663f07e90f3762d45f",
+   "needs": [
+    "ext-kernels",
+    "ext-kernels-window"
+   ],
+   "what": "OUT BIN GATE_DIR STUBS SWITCHES FLAGS: the engine server on the stub runtime with the recorder preloaded; refuses to start when ldd shows a real CUDA library (match_gate.sh runs it). memcap --wait: queues behind other jobs' reservations."
+  },
+  {
+   "id": "llama.cpp/b12681/gate_build.sh",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "path": "engines/llama.cpp/b12681/tools/match_gate/gate_build.sh",
+   "sha256": "23dd74d39979f3c525f135efb6af47d3550ccec4550a0b7604d9fc66edda297d",
+   "needs": [
+    "ext-kernels",
+    "ext-kernels-window"
+   ],
+   "what": "TREE OUT BUILD: hook_gate built from TREE's own ext_match (a mechanical copy that records each refusal's line and byte ranges) and the recorder hookspy.cpp against TREE's headers (match_gate.sh runs it). The matcher's own folder is on the include path (ext-src1q.cuh)."
+  },
+  {
+   "id": "llama.cpp/b12681/hook_gate.cpp",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "path": "engines/llama.cpp/b12681/tools/match_gate/hook_gate.cpp",
+   "sha256": "6d75dae5dd816a132df5b8474f6fef5de317834d8e176f76a6254e86c746d966",
+   "needs": [
+    "ext-kernels",
+    "ext-kernels-window"
+   ],
+   "what": "the matcher replay: per entry the windows taken a decode step, shape spots, address refusals, the rejecting rule, checked against the engine's own result (built by gate_build.sh); it loads the list through the stub runtime, so it keeps the entries the dry run's engine keeps. It names a launches entry by the sha256 of its kernels' sha256s (BoltBeam's identity.sequence)."
+  },
+  {
+   "id": "llama.cpp/b12681/hookspy.cpp",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "path": "engines/llama.cpp/b12681/tools/match_gate/hookspy.cpp",
+   "sha256": "b9d74ed525319d9dbd01001423a2db00133d6c8fea149602e9f741cae6ee5f91",
+   "needs": [
+    "ext-kernels",
+    "ext-kernels-window"
+   ],
+   "what": "the hook recorder (LD_PRELOAD): every graph with its allocator addresses and what the hook's matcher took, as boltbeam.engine_graph_dump.v2 lines (built by gate_build.sh). A pass record names the list entry id a launch belongs to (a launches entry by its last kernel), not the kernel symbol."
+  },
+  {
+   "id": "llama.cpp/b12681/match_gate.sh",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "path": "engines/llama.cpp/b12681/tools/match_gate/match_gate.sh",
+   "sha256": "49e994b391df29da0b8e0f8bc2db379d90c02867e6fb373b6656dde3e164d78e",
+   "needs": [
+    "ext-kernels",
+    "ext-kernels-window"
+   ],
+   "what": "OUT TREE MANIFEST CTX TURNS [ENV...] -- [--expect ID=N]: the kernel hook's MATCH gate, CPU only: a dry run of TREE's unmodified build on a do-nothing CUDA runtime with the hook recorder in front, driven through the session's turns with the served requests' fields, then a replay of the hook's own matcher over the recorded graphs. Writes OUT/gate.json (arkey.match_gate.v1, stamped with the sha256 of its recording), spy.jsonl, turns.json, ldd.txt. The dry run is its own process group: a failed drive stops it. Reads MATCH_GATE_SESSION, MATCH_GATE_SERVER, MATCH_GATE_REQUEST from the environment. Read by BoltBeam's region search (its llama.cpp match adapter). Not a patch. TREE may hold the source and its build as src/ and build/ (a BoltBeam `mods apply` build)."
+  },
+  {
+   "id": "llama.cpp/b12681/stamp.py",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "path": "engines/llama.cpp/b12681/tools/match_gate/stamp.py",
+   "sha256": "64c93639cb66d053191c9bdbe6250e94b74aaa66d2845f31e5c9cbd7c7b9b5ae",
+   "needs": [
+    "ext-kernels",
+    "ext-kernels-window"
+   ],
+   "what": "OUT SOURCE: adds recording_sha256 (spy.jsonl, turns.json), matcher_source_sha256, produced_by dry run and device null to OUT/gate.json (match_gate.sh runs it)."
+  },
+  {
+   "id": "llama.cpp/b12681/syms.txt",
+   "engine": "llama.cpp",
+   "version": "b12681",
+   "path": "engines/llama.cpp/b12681/tools/match_gate/syms.txt",
+   "sha256": "ff4c3b696a5b349bf698b148a291541b826fe666b7a7814760f73c7edd5bd471",
+   "needs": [
+    "ext-kernels",
+    "ext-kernels-window"
+   ],
+   "what": "the CUDA symbols the engine build imports, for build_stubs.sh's do-nothing defaults."
+  },
+  {
    "id": "vllm/0.31.0/quark_lm_head_int4.py",
    "engine": "vllm",
    "version": "0.31.0",
@@ -3749,8 +5916,395 @@
   }
  ],
  "retired": {
-  "versions": [],
+  "versions": [
+   {
+    "engine": "llama.cpp",
+    "version": "1.0.0",
+    "base": {
+     "kind": "git_commit",
+     "commit": "b1b770d90d94cad9e9ea5b993bdbc383a522fb28",
+     "tag": "b12359",
+     "release": "v1.0.0"
+    },
+    "date": "2026-11-24",
+    "why": "owner policy 2026-11-24: at most two llama.cpp versions, upstream master as the stock reference plus the latest port; 1.0.0 (b12359) was frozen since 2026-11-19 and is superseded by b12521 and the b12681 port"
+   }
+  ],
   "mods": [
+   {
+    "id": "llama.cpp/1.0.0/kpool-incremental",
+    "engine": "llama.cpp",
+    "version": "1.0.0",
+    "name": "kpool-incremental",
+    "title": "k-pool layout updated from the edit point",
+    "was": "series",
+    "by": "version",
+    "date": "2026-11-24",
+    "why": "owner policy 2026-11-24: at most two llama.cpp versions, upstream master as the stock reference plus the latest port; 1.0.0 (b12359) was frozen since 2026-11-19 and is superseded by b12521 and the b12681 port",
+    "patch": "engines/llama.cpp/1.0.0/patches/01-kpool-incremental.patch",
+    "sha256": "ed0a5aedafa8d1805e66428b1517557ea6448cfc269824347780ab61ac8321db",
+    "lines": {
+     "added": 95,
+     "removed": 32
+    }
+   },
+   {
+    "id": "llama.cpp/1.0.0/sparse-direct",
+    "engine": "llama.cpp",
+    "version": "1.0.0",
+    "name": "sparse-direct",
+    "title": "sparse attention reads q8_0 K/V rows by index",
+    "was": "series",
+    "by": "version",
+    "date": "2026-11-24",
+    "why": "owner policy 2026-11-24: at most two llama.cpp versions, upstream master as the stock reference plus the latest port; 1.0.0 (b12359) was frozen since 2026-11-19 and is superseded by b12521 and the b12681 port",
+    "patch": "engines/llama.cpp/1.0.0/patches/02-sparse-direct.patch",
+    "sha256": "89d9d3217b600f535ee99e6b7cae24673a72c61c20add765a67655f15bfc2f6c",
+    "lines": {
+     "added": 103,
+     "removed": 4
+    }
+   },
+   {
+    "id": "llama.cpp/1.0.0/idx-pooled",
+    "engine": "llama.cpp",
+    "version": "1.0.0",
+    "name": "idx-pooled",
+    "title": "indexer cache keeps pooled keys only",
+    "was": "series",
+    "by": "version",
+    "date": "2026-11-24",
+    "why": "owner policy 2026-11-24: at most two llama.cpp versions, upstream master as the stock reference plus the latest port; 1.0.0 (b12359) was frozen since 2026-11-19 and is superseded by b12521 and the b12681 port",
+    "patch": "engines/llama.cpp/1.0.0/patches/03-idx-pooled.patch",
+    "sha256": "2a8886c2d92f6132ac0ddbace11facdfae424bc26936dcff9e9a6f7185c309dc",
+    "lines": {
+     "added": 299,
+     "removed": 19
+    }
+   },
+   {
+    "id": "llama.cpp/1.0.0/mtp-share-head",
+    "engine": "llama.cpp",
+    "version": "1.0.0",
+    "name": "mtp-share-head",
+    "title": "draft head reads the target's output projection",
+    "was": "series",
+    "by": "version",
+    "date": "2026-11-24",
+    "why": "owner policy 2026-11-24: at most two llama.cpp versions, upstream master as the stock reference plus the latest port; 1.0.0 (b12359) was frozen since 2026-11-19 and is superseded by b12521 and the b12681 port",
+    "patch": "engines/llama.cpp/1.0.0/patches/04-mtp-share-head.patch",
+    "sha256": "d7ccb254a85427076e3883dba368c90c82f66b9f314d8d0f5cef69a6c9e3c75c",
+    "lines": {
+     "added": 45,
+     "removed": 4
+    }
+   },
+   {
+    "id": "llama.cpp/1.0.0/kpool-input-device",
+    "engine": "llama.cpp",
+    "version": "1.0.0",
+    "name": "kpool-input-device",
+    "title": "k-pool inputs live on the device",
+    "was": "series",
+    "by": "version",
+    "date": "2026-11-24",
+    "why": "owner policy 2026-11-24: at most two llama.cpp versions, upstream master as the stock reference plus the latest port; 1.0.0 (b12359) was frozen since 2026-11-19 and is superseded by b12521 and the b12681 port",
+    "patch": "engines/llama.cpp/1.0.0/patches/05-kpool-input-device.patch",
+    "sha256": "4370741a5aefe334d62f8692a4aac964fc28a14ec6374e133a02a37f518984a0",
+    "lines": {
+     "added": 359,
+     "removed": 45
+    }
+   },
+   {
+    "id": "llama.cpp/1.0.0/seq-rm-indexed",
+    "engine": "llama.cpp",
+    "version": "1.0.0",
+    "name": "seq-rm-indexed",
+    "title": "seq_rm walks an index, not the cache",
+    "was": "series",
+    "by": "version",
+    "date": "2026-11-24",
+    "why": "owner policy 2026-11-24: at most two llama.cpp versions, upstream master as the stock reference plus the latest port; 1.0.0 (b12359) was frozen since 2026-11-19 and is superseded by b12521 and the b12681 port",
+    "patch": "engines/llama.cpp/1.0.0/patches/06-seq-rm-indexed.patch",
+    "sha256": "b345f6c67c3bfcc2e5a102cbe0f57dfbe7c53154f37df290d9b44ee9ca7bd1e7",
+    "lines": {
+     "added": 82,
+     "removed": 1
+    }
+   },
+   {
+    "id": "llama.cpp/1.0.0/fattn-vec-skip",
+    "engine": "llama.cpp",
+    "version": "1.0.0",
+    "name": "fattn-vec-skip",
+    "title": "vector attention kernel skips masked rows",
+    "was": "series",
+    "by": "version",
+    "date": "2026-11-24",
+    "why": "owner policy 2026-11-24: at most two llama.cpp versions, upstream master as the stock reference plus the latest port; 1.0.0 (b12359) was frozen since 2026-11-19 and is superseded by b12521 and the b12681 port",
+    "patch": "engines/llama.cpp/1.0.0/patches/07-fattn-vec-skip.patch",
+    "sha256": "8f3d2560904f4f4d89a6beb74e3c3e0e319a76db31e8beb662f50036075607d2",
+    "lines": {
+     "added": 102,
+     "removed": 10
+    }
+   },
+   {
+    "id": "llama.cpp/1.0.0/idx-inplace",
+    "engine": "llama.cpp",
+    "version": "1.0.0",
+    "name": "idx-inplace",
+    "title": "indexer scores pooled q8_0 keys in place",
+    "was": "series",
+    "by": "version",
+    "date": "2026-11-24",
+    "why": "owner policy 2026-11-24: at most two llama.cpp versions, upstream master as the stock reference plus the latest port; 1.0.0 (b12359) was frozen since 2026-11-19 and is superseded by b12521 and the b12681 port",
+    "patch": "engines/llama.cpp/1.0.0/patches/08-idx-inplace.patch",
+    "sha256": "b7fad385fecacb838ad11ec46eb62761e7e503bd40b5fd0820a5ae57e10f7413",
+    "lines": {
+     "added": 59,
+     "removed": 0
+    }
+   },
+   {
+    "id": "llama.cpp/1.0.0/ext-kernels",
+    "engine": "llama.cpp",
+    "version": "1.0.0",
+    "name": "ext-kernels",
+    "title": "external kernel hook",
+    "was": "series",
+    "by": "version",
+    "date": "2026-11-24",
+    "why": "owner policy 2026-11-24: at most two llama.cpp versions, upstream master as the stock reference plus the latest port; 1.0.0 (b12359) was frozen since 2026-11-19 and is superseded by b12521 and the b12681 port",
+    "patch": "engines/llama.cpp/1.0.0/patches/09-ext-kernels.patch",
+    "sha256": "22e6d259ed995ac87dcd15933ccf0348a93d678183ac33a7a0cfdfd8e47c4ed7",
+    "lines": {
+     "added": 292,
+     "removed": 0
+    }
+   },
+   {
+    "id": "llama.cpp/1.0.0/moe-inplace",
+    "engine": "llama.cpp",
+    "version": "1.0.0",
+    "name": "moe-inplace",
+    "title": "prefill reads cached experts in place",
+    "was": "series",
+    "by": "version",
+    "date": "2026-11-24",
+    "why": "owner policy 2026-11-24: at most two llama.cpp versions, upstream master as the stock reference plus the latest port; 1.0.0 (b12359) was frozen since 2026-11-19 and is superseded by b12521 and the b12681 port",
+    "patch": "engines/llama.cpp/1.0.0/patches/10-moe-inplace.patch",
+    "sha256": "aee3d494625201bb3dc3b66ccdfcdd3ec975a7816b238f5b7595eaa8d267ff15",
+    "lines": {
+     "added": 147,
+     "removed": 15
+    }
+   },
+   {
+    "id": "llama.cpp/1.0.0/ckpt-pinned",
+    "engine": "llama.cpp",
+    "version": "1.0.0",
+    "name": "ckpt-pinned",
+    "title": "context checkpoints in a pinned pool",
+    "was": "series",
+    "by": "version",
+    "date": "2026-11-24",
+    "why": "owner policy 2026-11-24: at most two llama.cpp versions, upstream master as the stock reference plus the latest port; 1.0.0 (b12359) was frozen since 2026-11-19 and is superseded by b12521 and the b12681 port",
+    "patch": "engines/llama.cpp/1.0.0/patches/11-ckpt-pinned.patch",
+    "sha256": "8bd1e75ea28508b70d0aecbbfce6b9a912f11b14155373407ebf02c3ef5e4e70",
+    "lines": {
+     "added": 184,
+     "removed": 0
+    }
+   },
+   {
+    "id": "llama.cpp/1.0.0/topk-fused",
+    "engine": "llama.cpp",
+    "version": "1.0.0",
+    "name": "topk-fused",
+    "title": "radix top-k of a few rows in one launch",
+    "was": "series",
+    "by": "version",
+    "date": "2026-11-24",
+    "why": "owner policy 2026-11-24: at most two llama.cpp versions, upstream master as the stock reference plus the latest port; 1.0.0 (b12359) was frozen since 2026-11-19 and is superseded by b12521 and the b12681 port",
+    "patch": "engines/llama.cpp/1.0.0/patches/12-topk-fused.patch",
+    "sha256": "7180edee9d81bb42815c0e596dfceee057299ef6636e657a302b183c30d54563",
+    "lines": {
+     "added": 314,
+     "removed": 1
+    }
+   },
+   {
+    "id": "llama.cpp/1.0.0/graph-slots",
+    "engine": "llama.cpp",
+    "version": "1.0.0",
+    "name": "graph-slots",
+    "title": "draft context keeps a graph per small ubatch size",
+    "was": "series",
+    "by": "version",
+    "date": "2026-11-24",
+    "why": "owner policy 2026-11-24: at most two llama.cpp versions, upstream master as the stock reference plus the latest port; 1.0.0 (b12359) was frozen since 2026-11-19 and is superseded by b12521 and the b12681 port",
+    "patch": "engines/llama.cpp/1.0.0/patches/13-graph-slots.patch",
+    "sha256": "d67bba104ba83d0ba7dc7b18050bd25d27239309d0662a025dc106873799c802",
+    "lines": {
+     "added": 102,
+     "removed": 0
+    }
+   },
+   {
+    "id": "llama.cpp/1.0.0/tokenize-incr",
+    "engine": "llama.cpp",
+    "version": "1.0.0",
+    "name": "tokenize-incr",
+    "title": "server tokenizes only the prompt's new part",
+    "was": "series",
+    "by": "version",
+    "date": "2026-11-24",
+    "why": "owner policy 2026-11-24: at most two llama.cpp versions, upstream master as the stock reference plus the latest port; 1.0.0 (b12359) was frozen since 2026-11-19 and is superseded by b12521 and the b12681 port",
+    "patch": "engines/llama.cpp/1.0.0/patches/14-tokenize-incr.patch",
+    "sha256": "e6194bf71a08513051a233350f18a298d215b1c96a4d238b6fa7b81a73494abe",
+    "lines": {
+     "added": 109,
+     "removed": 1
+    }
+   },
+   {
+    "id": "llama.cpp/1.0.0/ple-prefetch",
+    "engine": "llama.cpp",
+    "version": "1.0.0",
+    "name": "ple-prefetch",
+    "title": "per-layer embedding rows read ahead on a thread",
+    "was": "series",
+    "by": "version",
+    "date": "2026-11-24",
+    "why": "owner policy 2026-11-24: at most two llama.cpp versions, upstream master as the stock reference plus the latest port; 1.0.0 (b12359) was frozen since 2026-11-19 and is superseded by b12521 and the b12681 port",
+    "patch": "engines/llama.cpp/1.0.0/patches/15-ple-prefetch.patch",
+    "sha256": "cfca6c738c7f2509311d7680b4a0f39a3035a8c1162fb7703d7a134c90680aea",
+    "lines": {
+     "added": 115,
+     "removed": 0
+    }
+   },
+   {
+    "id": "llama.cpp/1.0.0/rs-one-copy",
+    "engine": "llama.cpp",
+    "version": "1.0.0",
+    "name": "rs-one-copy",
+    "title": "one recurrent state plane; accepted draft tokens replayed in the next graph",
+    "was": "series",
+    "by": "version",
+    "date": "2026-11-24",
+    "why": "owner policy 2026-11-24: at most two llama.cpp versions, upstream master as the stock reference plus the latest port; 1.0.0 (b12359) was frozen since 2026-11-19 and is superseded by b12521 and the b12681 port",
+    "patch": "engines/llama.cpp/1.0.0/patches/16-rs-one-copy.patch",
+    "sha256": "48bfa2e938421604a59cee2f40949bd09493044a375ffe85ba24fe2e382c127e",
+    "lines": {
+     "added": 549,
+     "removed": 6
+    }
+   },
+   {
+    "id": "llama.cpp/1.0.0/cublas-shared",
+    "engine": "llama.cpp",
+    "version": "1.0.0",
+    "name": "cublas-shared",
+    "title": "one cuBLAS handle and workspace per device for every context",
+    "was": "series",
+    "by": "version",
+    "date": "2026-11-24",
+    "why": "owner policy 2026-11-24: at most two llama.cpp versions, upstream master as the stock reference plus the latest port; 1.0.0 (b12359) was frozen since 2026-11-19 and is superseded by b12521 and the b12681 port",
+    "patch": "engines/llama.cpp/1.0.0/patches/17-cublas-shared.patch",
+    "sha256": "02dd49f2f6e276ea4470f4c18bba3c0748e6cdbe613253a7f2dbc9bf82eb9bb1",
+    "lines": {
+     "added": 29,
+     "removed": 0
+    }
+   },
+   {
+    "id": "llama.cpp/1.0.0/draft-route-count",
+    "engine": "llama.cpp",
+    "version": "1.0.0",
+    "name": "draft-route-count",
+    "title": "diagnostic: count the experts the draft's router picks",
+    "was": "series",
+    "by": "version",
+    "date": "2026-11-24",
+    "why": "owner policy 2026-11-24: at most two llama.cpp versions, upstream master as the stock reference plus the latest port; 1.0.0 (b12359) was frozen since 2026-11-19 and is superseded by b12521 and the b12681 port",
+    "patch": "engines/llama.cpp/1.0.0/patches/18-draft-route-count.patch",
+    "sha256": "26c79323991019dd5bb493cabfcec88dee16753ae0b526a4924f766a0eb0db6d",
+    "lines": {
+     "added": 56,
+     "removed": 0
+    }
+   },
+   {
+    "id": "llama.cpp/1.0.0/ext-kernels-window",
+    "engine": "llama.cpp",
+    "version": "1.0.0",
+    "name": "ext-kernels-window",
+    "title": "kernel hook takes a window of nodes: one generated kernel for a region",
+    "was": "series",
+    "by": "version",
+    "date": "2026-11-24",
+    "why": "owner policy 2026-11-24: at most two llama.cpp versions, upstream master as the stock reference plus the latest port; 1.0.0 (b12359) was frozen since 2026-11-19 and is superseded by b12521 and the b12681 port",
+    "patch": "engines/llama.cpp/1.0.0/patches/19-ext-kernels-window.patch",
+    "sha256": "fe9ba38d253d074537e33880001bed84699195ce4b59a6b745bfa787edd9fb33",
+    "lines": {
+     "added": 271,
+     "removed": 63
+    }
+   },
+   {
+    "id": "llama.cpp/1.0.0/graph-cap",
+    "engine": "llama.cpp",
+    "version": "1.0.0",
+    "name": "graph-cap",
+    "title": "a context keeps CUDA graph executables for at most K graphs",
+    "was": "series",
+    "by": "version",
+    "date": "2026-11-24",
+    "why": "owner policy 2026-11-24: at most two llama.cpp versions, upstream master as the stock reference plus the latest port; 1.0.0 (b12359) was frozen since 2026-11-19 and is superseded by b12521 and the b12681 port",
+    "patch": "engines/llama.cpp/1.0.0/patches/20-graph-cap.patch",
+    "sha256": "7e57e7ac7e33a0502d60c47bd33bb7173b29020b01c0033eabadb736293de194",
+    "lines": {
+     "added": 93,
+     "removed": 0
+    }
+   },
+   {
+    "id": "llama.cpp/1.0.0/kv-stream",
+    "engine": "llama.cpp",
+    "version": "1.0.0",
+    "name": "kv-stream",
+    "title": "KV streaming: attention K/V in pinned host RAM, N cells a layer paged in VRAM",
+    "was": "series",
+    "by": "version",
+    "date": "2026-11-24",
+    "why": "owner policy 2026-11-24: at most two llama.cpp versions, upstream master as the stock reference plus the latest port; 1.0.0 (b12359) was frozen since 2026-11-19 and is superseded by b12521 and the b12681 port",
+    "patch": "engines/llama.cpp/1.0.0/patches/21-kv-stream.patch",
+    "sha256": "bb64a45519e948192a3511852e87aeb85cc8531fa736d5448c43ecb0b12b3c80",
+    "lines": {
+     "added": 922,
+     "removed": 8
+    }
+   },
+   {
+    "id": "llama.cpp/1.0.0/sparse-split",
+    "engine": "llama.cpp",
+    "version": "1.0.0",
+    "name": "sparse-split",
+    "title": "sparse mask build and index compaction split over blocks (rows < SMs)",
+    "was": "series",
+    "by": "version",
+    "date": "2026-11-24",
+    "why": "owner policy 2026-11-24: at most two llama.cpp versions, upstream master as the stock reference plus the latest port; 1.0.0 (b12359) was frozen since 2026-11-19 and is superseded by b12521 and the b12681 port",
+    "patch": "engines/llama.cpp/1.0.0/patches/22-sparse-split.patch",
+    "sha256": "6a367716fae1ee8f9c37058406a77e20a4d84c5d52d3aae6bd35ac01bab22ec9",
+    "lines": {
+     "added": 190,
+     "removed": 9
+    }
+   },
    {
     "id": "llama.cpp/b12521/seq-rm-indexed",
     "engine": "llama.cpp",

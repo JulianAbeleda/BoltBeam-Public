@@ -98,3 +98,9 @@ def requirements_from_json(data:Mapping[str, Any]) -> tuple[EvidenceRequirement,
   ids = [r.requirement_id for r in reqs]
   if len(ids) != len(set(ids)): raise ValueError("duplicate evidence requirement ids")
   return reqs
+
+
+def reject_if(invalid: object, reason: str) -> None:
+  """Fail a prerequisite while retaining the caller's ValueError contract."""
+  if invalid:
+    raise ValueError(reason)

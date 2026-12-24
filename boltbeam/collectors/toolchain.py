@@ -29,7 +29,7 @@ def pinned_vendor() -> vendors.Vendor:
   return next(v for v in vendors.VENDORS.values() if set(pins) <= {k for k, _, _ in v.toolchain})
 
 
-def _locate(name:str) -> str:
+def locate(name:str) -> str:
   """A toolchain command's program: nvcc by the CUDA bridge's own discovery; a toolkit tool off PATH under its
   toolkit's bin/; otherwise the name, run from PATH."""
   if name == "nvcc":
@@ -66,7 +66,7 @@ def snapshot(provider:str | None = None, vendor:str | None = None) -> dict:
     if argv is None:  # the engine Python's torch
       versions[key] = torch or "unknown"
       continue
-    raw = read[argv] if argv in read else read.setdefault(argv, _read([_locate(argv[0]), *argv[1:]]))
+    raw = read[argv] if argv in read else read.setdefault(argv, _read([locate(argv[0]), *argv[1:]]))
     match = re.search(pattern or r"\d+\.\d+(?:\.\d+)?(?:\+\w+)?", raw)
     versions[key] = (match.group(1) if match.re.groups else match.group()) if match else "unknown"
   return {"recorded_at": datetime.datetime.now(datetime.timezone.utc).isoformat(), "versions": versions,
@@ -79,7 +79,7 @@ def driver_version(vendor:str | None = None) -> str | None:
   row = vendors.vendor(vendor) if vendor else pinned_vendor()
   for key, argv, pattern in row.toolchain:
     if key == "driver" and argv:
-      match = re.search(pattern or r"\d+\.\d+(?:\.\d+)?(?:\+\w+)?", _read([_locate(argv[0]), *argv[1:]]))
+      match = re.search(pattern or r"\d+\.\d+(?:\.\d+)?(?:\+\w+)?", _read([locate(argv[0]), *argv[1:]]))
       return (match.group(1) if match.re.groups else match.group()) if match else None
   return None
 

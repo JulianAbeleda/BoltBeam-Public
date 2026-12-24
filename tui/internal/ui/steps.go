@@ -492,7 +492,7 @@ func modelChoices(f Facts) []action {
 			out = append(out, action{"    " + stBad.Render(glyphFail+" "+f.ModelErr), "note", ""})
 		}
 	}
-	if f.Path != "" && !contains(f.Files, f.Path) {
+	if f.Path != "" && !slices.Contains(f.Files, f.Path) {
 		out = append(out, action{stAccent.Render("● ") + modelLabel(f.Path), "file", f.Path})
 	}
 	typed := "  Type a path"
@@ -500,15 +500,6 @@ func modelChoices(f Facts) []action {
 		typed = "  " + f.Input + stCursor.Render("▏")
 	}
 	return append(out, action{typed, "edit", ""})
-}
-
-func contains(xs []string, x string) bool {
-	for _, y := range xs {
-		if y == x {
-			return true
-		}
-	}
-	return false
 }
 
 // --- Engine ---------------------------------------------------------------------------------------------------
@@ -671,15 +662,7 @@ func (f Facts) alive() bool { return f.Job != nil && f.Job.Alive }
 
 // registered says whether this machine's detected chip is in the chip list.
 func (f Facts) registered() bool {
-	if f.ThisMachine == "" || f.Targets == nil {
-		return false
-	}
-	for _, t := range f.Targets.Targets {
-		if t.ID == f.ThisMachine {
-			return true
-		}
-	}
-	return false
+	return f.ThisMachine != "" && f.Targets != nil && slices.ContainsFunc(f.Targets.Targets, func(t seam.Target) bool { return t.ID == f.ThisMachine })
 }
 
 // mayPick: only when detection failed may the user choose a chip, and only the closest registered one.

@@ -47,7 +47,7 @@ folder alone, so a run made on a rented GPU can be read anywhere.
 
 BoltBeam holds no engine patch. It ships a copy of the mods index at a pinned commit (`data/ie_mods_index.json`) and
 reads newer commits when it can ([engine-mods.md](engine-mods.md)). It reaches the generator only through
-`search/generator_repo.py` and the row in `data/region.json`.
+`search/generator_repo.py` and the row in `data/region.json` ([generator-boundary.md](generator-boundary.md)).
 
 ## Packages
 
@@ -55,7 +55,7 @@ reads newer commits when it can ([engine-mods.md](engine-mods.md)). It reaches t
 |---|---|
 | `profile/` | model readers (GGUF, safetensors, AWQ, GPTQ, ONNX, MLX), the role taxonomy, the architecture classifier |
 | `target/` | chip capability rows (`data/targets.json`), the machine's GPU scan |
-| `collectors/` | one adapter per engine and capture tool, the kernel-to-role pairing, kernel kinds (`data/kernel_kinds.json`) |
+| `collectors/` | one adapter per engine and capture tool, the kernel-to-role pairing, kernel kinds (`data/kernel_registry.json`) |
 | `workflow/` | the stages in order (`pipeline.py`), session-ab, tie-out, mods, the run folder |
 | `roofline/` | the limits: memory (weights, KV, recurrent state), compute paths, MoE, prefill |
 | `search/` | the region search and the generator contract |
